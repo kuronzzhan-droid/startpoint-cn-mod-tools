@@ -2,6 +2,10 @@
 
 面向 [DontBeAlarmed/startpoint-cn](https://github.com/DontBeAlarmed/startpoint-cn) 本地服务端的离线数据修改与可视化创作工具链：支持角色基础数值（HP/ATK）、词条、队长技、面板文案、立绘、像素小人、语音、BOSS 副本与武器的查看、草稿编辑、门禁校验及本地 CDN 增量热更下发。
 
+> **新版入口是 Studio 编辑台：双击 `studio.bat`，浏览器打开 `http://127.0.0.1:8790`。**
+> 标题写着「WF 修改器」、端口 8765 的那个网页（`wf-gui.bat` / `python wf_gui.py`）是**旧版传统修改器**，已不再更新。
+> 已经 clone 过的，在仓库目录运行 `git checkout master && git pull` 拿最新代码；首次用前先装 Python 3.11+、Node.js 20.12+，跑一次 `python -m pip install -r requirements.txt`，缺什么配置运行 `python -m wf.studio doctor` 查看。
+
 ## ⚠️ 免责声明
 
 - 本工具仅限个人在**本机或家庭局域网自建环境**下用于学习与技术研究，仅针对**使用者自行合法拥有**的游戏资源进行离线修改；切勿将服务端端口（尤其是管理端口）暴露至公网。
@@ -34,9 +38,9 @@
   | `python -m pip install -r requirements.txt` | 首次使用先安装 Python 运行依赖 |
   | `python wf_store_materialize.py --help` | 查看从服务端 `.cdn/cn` 本地物化可读写 `store` 的参数 |
   | `python wf_selftest.py` | 运行 20 项只读环境与往返自检 |
-  | `python wf_gui.py` | 启动传统网页修改器（`http://127.0.0.1:8765`） |
-  | `studio.bat` | 启动 Studio 编辑台（`http://127.0.0.1:8790`），前端缺失或过期时先构建；参数原样传给后端 |
+  | **`studio.bat`（推荐）** | 启动新版 Studio 编辑台（`http://127.0.0.1:8790`），前端缺失或过期时先构建；参数原样传给后端 |
   | `python -m wf.studio doctor` | 编辑台首跑体检：逐项列出缺什么、怎么修 |
+  | `python wf_gui.py` | 启动**旧版**传统网页修改器（`http://127.0.0.1:8765`，已不再更新） |
   | `python -m wf.studio --view local` | 不用脚本、按命名视图启动编辑台（需先构建 `studio/`） |
 
 ## 目录说明
