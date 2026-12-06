@@ -1,0 +1,659 @@
+/* Unity DevRunDock & Boss Stage Overview — reuses styles.css variables; no custom animations. */
+
+.page.detail.has-devrun-dock { max-width: 1540px; }
+.page.boss-detail-page.has-devrun-dock { max-width: 1680px; }
+
+.detail-with-dock {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+}
+.detail-main-col { min-width: 0; }
+
+.boss-layout.with-devrun-dock {
+  grid-template-columns: 200px minmax(0, 1fr) 340px;
+}
+.boss-right-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.boss-right-rail .boss-checks {
+  position: static;
+  max-height: none;
+}
+
+.devrun-dock {
+  width: 340px;
+  position: sticky;
+  top: 64px;
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 2px;
+}
+.devrun-dock.in-drawer {
+  width: 100%;
+  position: static;
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.devrun-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.devrun-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.devrun-card-head h3 { font-size: 14px; margin: 0; }
+.devrun-card-head .spacer { flex: 1; }
+
+.devrun-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.devrun-chip.ok {
+  color: var(--ok);
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, var(--surface));
+}
+.devrun-chip.error {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+}
+.devrun-chip.running {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.devrun-chip .loading-ring {
+  width: 11px;
+  height: 11px;
+  border-width: 1.5px;
+}
+
+.devrun-text-btn {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  padding: 2px 4px;
+  font-size: 12px;
+  border-radius: 4px;
+}
+.devrun-text-btn:hover { background: var(--accent-soft); border-color: transparent; }
+.devrun-text-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+/* Card A: issue list */
+.devrun-issues {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.devrun-issue-item {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--danger);
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+.devrun-issue-btn {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  padding: 5px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-radius: 6px;
+}
+.devrun-issue-btn:hover { background: var(--accent-soft); border-color: transparent; }
+.devrun-issue-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+.devrun-layer {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-weight: 600;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.devrun-layer.L1 { border-color: var(--danger); color: var(--danger); }
+.devrun-layer.L2 { border-color: var(--warn); color: var(--warn); }
+.devrun-layer.L3 { border-color: var(--accent); color: var(--accent); }
+.devrun-code {
+  font-weight: 600;
+  color: var(--danger);
+  font-size: 11.5px;
+}
+.devrun-issue-msg {
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.devrun-issue-detail {
+  padding: 4px 8px 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+/* Form rows inside Card B / C */
+.devrun-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.devrun-field {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  font-size: 12.5px;
+}
+.devrun-field > label { color: var(--muted); white-space: nowrap; }
+.devrun-field-ctrl { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.devrun-field select,
+.devrun-field input[type="text"],
+.devrun-field input[type="number"] {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 6px;
+  background: var(--surface);
+  font-size: 12.5px;
+}
+.devrun-quest-search {
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.devrun-quest-hits {
+  list-style: none;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  max-height: 140px;
+  overflow-y: auto;
+}
+.devrun-quest-hits button {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 3px 6px;
+  font-size: 12px;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  border-radius: 4px;
+}
+.devrun-quest-hits button:hover { background: var(--accent-soft); }
+
+.devrun-inline-opts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.devrun-inline-opts input[type="number"] { width: 64px; }
+
+.devrun-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.devrun-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.devrun-warn-inline {
+  font-size: 11.5px;
+  color: var(--warn);
+}
+
+/* Metric grid (Card B) */
+.devrun-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.devrun-metric {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.devrun-metric-label { font-size: 11px; color: var(--muted); }
+.devrun-metric-val {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+.devrun-metric-delta {
+  font-size: 12px;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+.tone-good { color: var(--ok); }
+.tone-bad { color: var(--danger); }
+.tone-neutral { color: var(--muted); }
+
+/* Damage breakdown stacked bars */
+.devrun-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.devrun-bar-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  font-size: 11.5px;
+}
+.devrun-bar-track {
+  display: flex;
+  height: 14px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.devrun-seg { height: 100%; min-width: 0; }
+.devrun-seg.normalAttack { background: #4dabf7; }
+.devrun-seg.skill { background: #e8590c; }
+.devrun-seg.powerFlip { background: #fab005; }
+.devrun-seg.ability { background: #7950f2; }
+.devrun-seg.multiball { background: #20c997; }
+.devrun-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.devrun-legend span { display: inline-flex; align-items: center; gap: 3px; }
+.devrun-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+/* Per-character table */
+.devrun-char-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.devrun-char-table th,
+.devrun-char-table td {
+  padding: 4px 5px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+.devrun-char-table th { color: var(--muted); font-weight: 600; font-size: 11px; }
+.devrun-char-table td.num,
+.devrun-char-table th.num { text-align: right; }
+.devrun-char-table tr.devrun-row-current td {
+  background: var(--accent-soft);
+  font-weight: 600;
+}
+.devrun-char-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.devrun-char-cell .avatar { width: 22px; height: 22px; border-radius: 4px; }
+.devrun-char-cell .el-badge { width: 22px; height: 22px; font-size: 10px; }
+.devrun-char-cell span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+
+.devrun-raw pre {
+  max-height: 220px;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  margin: 4px 0 0;
+  font-size: 11px;
+}
+
+/* Card C: Battle status & exception box */
+.devrun-status-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.devrun-battle-result {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.devrun-exc-box {
+  border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+  border-radius: 6px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+.devrun-exc-head {
+  color: var(--danger);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.devrun-player-disabled {
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.devrun-foot-note {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* Row highlight when jumping from Card A issue */
+.devrun-highlight {
+  outline: 2px solid var(--danger) !important;
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface)) !important;
+  border-radius: 8px;
+}
+
+/* Custom party editor modal */
+.devrun-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 20, 32, 0.48);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+.devrun-modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  width: min(760px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.devrun-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.devrun-modal-head .spacer { flex: 1; }
+.devrun-team-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.devrun-slot-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.devrun-slot-card.dragging { opacity: 0.5; }
+.devrun-slot-card.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+.devrun-slot-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.devrun-slot-head .spacer { flex: 1; }
+.devrun-slot-char {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  text-align: left;
+  width: 100%;
+}
+.devrun-slot-char:hover { border-color: var(--accent); }
+.devrun-slot-char .avatar { width: 28px; height: 28px; border-radius: 5px; }
+.devrun-slot-controls {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 11.5px;
+}
+.devrun-slot-controls input[type="number"] {
+  width: 54px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 4px;
+  background: var(--surface);
+}
+.devrun-slot-controls select {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  padding: 2px 4px;
+}
+.devrun-picker-box {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.devrun-picker-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.devrun-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  text-align: left;
+  font-size: 12px;
+}
+.devrun-picker-item:hover { border-color: var(--accent); background: var(--accent-soft); }
+.devrun-picker-item .avatar,
+.devrun-picker-item .el-badge { width: 24px; height: 24px; font-size: 11px; }
+
+/* Boss Stage Overview tab */
+.boss-stage-overview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bso-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.bso-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bso-stat-label { font-size: 11.5px; color: var(--muted); }
+.bso-stat-val {
+  font-size: 18px;
+  font-weight: 700;
+  font-family: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bso-stat-val .el-badge { width: 22px; height: 22px; font-size: 11px; }
+.bso-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bso-phase-row {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 10px 12px;
+  position: relative;
+}
+.bso-phase-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.bso-phase-head {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.bso-trigger {
+  font-size: 12px;
+  color: var(--muted);
+}
+.bso-enemy-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bso-enemy-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  text-align: left;
+  width: 100%;
+}
+.bso-enemy-card:hover { border-color: var(--accent); background: var(--accent-soft); }
+.bso-enemy-card .el-badge { width: 26px; height: 26px; font-size: 12px; }
+.bso-enemy-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bso-enemy-name { font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bso-enemy-meta { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; flex-wrap: wrap; }
+.bso-cell-btn {
+  text-align: left;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+.bso-cell-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+.bso-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bso-tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 1279px) {
+  .detail-with-dock { grid-template-columns: minmax(0, 1fr); }
+  .boss-layout.with-devrun-dock { grid-template-columns: 190px minmax(0, 1fr); }
+  .boss-right-rail { grid-column: 1 / -1; }
+}
+@media (max-width: 900px) {
+  .bso-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bso-phase-row { grid-template-columns: minmax(0, 1fr); }
+}

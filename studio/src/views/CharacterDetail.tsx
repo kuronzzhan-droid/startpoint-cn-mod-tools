@@ -3,6 +3,7 @@ import { Loading } from "./Loading";
 import { TranslationBadge } from "./TranslationBadge";
 import { useEffect, useState } from "preact/hooks";
 import { AbilityGroup, AbilityRow, api, CharacterDetail, ColumnLabel, onDraftChange } from "../api";
+import { parseIssueRowKey, ValidationIssue } from "../devrunApi";
 import { href, Route } from "../router";
 import { Avatar, Drawer, ElementBadge, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
 import { ChangesPanel, useDraft } from "./Changes";
@@ -13,6 +14,7 @@ import { AbilityProvider, KeyEditor, PendingBar, useAbilityWorkspace, useWorkspa
 import { pendingCount } from "./abilityModel";
 import { AttachControl, SkillTiers, slotOf } from "./KeyTools";
 import { CharacterProfileBadge, ProgramCapChip } from "./ClientProfile";
+import { DevRunDock, useIsNarrowDock } from "./devrun/DevRunDock";
 
 const AssetsTab = lazyView(() => import("./AssetsTab"), "AssetsTab");
 const PixelGroup = lazyView(() => import("./PixelGroup"), "PixelGroup");
@@ -58,7 +60,38 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
   const draft = useDraft(id);
   const workspace = useAbilityWorkspace(id, GROUPS.find((g) => g.id === group)?.ability ?? false);
   const built = useDeliveries(id);
+  const narrowDock = useIsNarrowDock();
+  const [devrunOpen, setDevrunOpen] = useState(false);
+  const [highlight, setHighlight] = useState<{ table: string; key: string; rowIndex: number | null; level: string | null; seq: number } | null>(null);
   const link = (g: string, s?: string): Route => ({ work: "content", shop: "characters", id, tab: g, sub: s });
+
+  useEffect(() => {
+    if (!highlight) return;
+    let cancelled = false;
+    let attempts = 0;
+    const applyHighlight = () => {
+      if (cancelled) return;
+      document.querySelectorAll(".devrun-highlight").forEach((el) => el.classList.remove("devrun-highlight"));
+      const esc = (v: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : v.replace(/"/g, '\\"'));
+      const baseSel = `[data-devrun-table="${esc(highlight.table)}"][data-devrun-key="${esc(highlight.key)}"]`;
+      let target: Element | null = null;
+      if (highlight.level) {
+        target = document.querySelector(`${baseSel}[data-devrun-level="${esc(highlight.level)}"]`);
+      }
+      if (!target && highlight.rowIndex !== null) {
+        target = document.querySelector(`${baseSel}[data-devrun-row="${highlight.rowIndex}"]`);
+      }
+      if (!target) target = document.querySelector(baseSel);
+      if (target) {
+        target.classList.add("devrun-highlight");
+        target.scrollIntoView({ block: "center" });
+        return;
+      }
+      if (attempts++ < 10) setTimeout(applyHighlight, 80);
+    };
+    const timer = setTimeout(applyHighlight, 40);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [highlight, group, groupSub, workspace.state]);
 
   useEffect(() => {
     let active = true;
@@ -87,10 +120,49 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
   const unwritten = pendingCount(workspace.pending);
   const isAbilityGroup = GROUPS.find((g) => g.id === group)?.ability ?? false;
   const closeDrawer = () => { location.hash = href(link(group, groupSub)); };
+  const draftRevision = draft.view?.changeset ? `${draft.view.changeset.revision}-${draft.view.changeset.updatedAt}` : "base";
+
+  const locateIssue = (issue: ValidationIssue): boolean => {
+    const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
+    const parsed = parseIssueRowKey(issue.row_key || "");
+    const seq = Date.now();
+    if (tbl === "leader_ability") {
+      location.hash = href(link("ability", "board1"));
+      setHighlight({ table: "leader_ability", key: parsed.key || detail.leader.key, rowIndex: parsed.rowIndex, level: null, seq });
+      if (narrowDock) setDevrunOpen(false);
+      return true;
+    }
+    if (tbl === "ability") {
+      let targetBoard = "board1";
+      for (const board of detail.boards) {
+        const hit = board.slots.find((s) => s.key === parsed.key);
+        if (hit) {
+          targetBoard = board.id;
+          if (board.id !== "board3") break;
+        }
+      }
+      location.hash = href(link("ability", targetBoard));
+      setHighlight({ table: "ability", key: parsed.key, rowIndex: parsed.rowIndex, level: null, seq });
+      if (narrowDock) setDevrunOpen(false);
+      return true;
+    }
+    if (tbl === "action_skill") {
+      location.hash = href(link("skill", "data"));
+      setHighlight({ table: "action_skill", key: parsed.key, rowIndex: parsed.rowIndex, level: parsed.level, seq });
+      if (narrowDock) setDevrunOpen(false);
+      return true;
+    }
+    if (tbl === "custom_ability_string" || tbl === "character_text") {
+      location.hash = href(link("text"));
+      if (narrowDock) setDevrunOpen(false);
+      return true;
+    }
+    return false;
+  };
 
   return (
     <AbilityProvider value={workspace}>
-    <section class="page detail">
+    <section class="page detail has-devrun-dock">
       <BackLink />
       <header class="char-header">
         <Avatar id={detail.id} element={detail.element} size={64} />
@@ -107,6 +179,11 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
         </div>
         <div class="char-header-side">
           <div class="header-actions">
+            {narrowDock ? (
+              <button type="button" class="header-btn" onClick={() => setDevrunOpen(true)} title="打开校验、数值预演与游戏内试战">
+                试战
+              </button>
+            ) : null}
             <a class={"header-btn" + (status?.state === "dirty" ? " dirty" : status?.changes ? " saved" : "")}
               href={href(link("changes"))} title={status?.label ?? "无草稿改动"}>
               本次修改 <span class="count">{status?.changes ?? 0}</span>{status?.state === "dirty" ? <span class="dot" title="未保存" /> : null}
@@ -120,38 +197,67 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
         build={(built.list ?? []).find((d) => sameDraft(d, draft.view?.changeset) && draft.view?.status.state === "saved") ?? null}
         device={deviceCell(built.list, draft.view?.changeset?.revision)}
         deviceLink={(name) => href(link("changes", name))} />
-      <nav class="tabs" role="tablist" aria-label="角色内容">
-        {GROUPS.map((g) => (
-          <a role="tab" aria-selected={group === g.id} class={group === g.id ? "active" : ""} href={href(link(g.id))}>
-            {g.label}
-            {g.ability && unwritten && !isAbilityGroup && g.id === "ability" ? <span class="count dirty" title="词条有未写入的修改">{unwritten}</span> : null}
-          </a>
-        ))}
-      </nav>
-      {!isAbilityGroup && unwritten ? (
-        <p class="small warn-text">词条/文案有 {unwritten} 项未写入：回到 <a href={href(link("ability"))}>能力</a>、技能或文案页写入或放弃。</p>
+      <div class={narrowDock ? "" : "detail-with-dock"}>
+        <div class="detail-main-col">
+          <nav class="tabs" role="tablist" aria-label="角色内容">
+            {GROUPS.map((g) => (
+              <a role="tab" aria-selected={group === g.id} class={group === g.id ? "active" : ""} href={href(link(g.id))}>
+                {g.label}
+                {g.ability && unwritten && !isAbilityGroup && g.id === "ability" ? <span class="count dirty" title="词条有未写入的修改">{unwritten}</span> : null}
+              </a>
+            ))}
+          </nav>
+          {!isAbilityGroup && unwritten ? (
+            <p class="small warn-text">词条/文案有 {unwritten} 项未写入：回到 <a href={href(link("ability"))}>能力</a>、技能或文案页写入或放弃。</p>
+          ) : null}
+          {group === "ability" ? (
+            <AbilityGroupPage detail={detail} sub={groupSub} awakeCount={awakeCount} link={(s) => link("ability", s)} />
+          ) : group === "skill" ? (
+            <SkillGroupPage detail={detail} sub={groupSub} link={(s) => link("skill", s)}
+              onText={() => { location.hash = href(link("text")); }} />
+          ) : group === "text" ? (
+            <TextTab characterId={detail.id} />
+          ) : group === "portrait" ? (
+            <PortraitEditor characterId={detail.id} />
+          ) : group === "pixel" ? (
+            <PixelGroup characterId={detail.id} sub={groupSub} link={(s: PixelSub) => link("pixel", s)} />
+          ) : group === "wiki" ? (
+            <WikiCard cid={detail.id} />
+          ) : group === "variants" ? (
+            <VariantBatch key={detail.id} characterId={detail.id} />
+          ) : group === "handoff" ? (
+            <Handoff characterId={detail.id} />
+          ) : (
+            <VoiceTab characterId={detail.id} />
+          )}
+          {isAbilityGroup ? <PendingBar /> : null}
+        </div>
+        {!narrowDock ? (
+          <DevRunDock
+            kind="character"
+            subjectId={detail.id}
+            draftListenKey={detail.id}
+            draftRevision={draftRevision}
+            characterId={detail.id}
+            element={detail.element}
+            onLocateIssue={locateIssue}
+          />
+        ) : null}
+      </div>
+      {narrowDock && devrunOpen ? (
+        <Drawer title="试战" onClose={() => setDevrunOpen(false)}>
+          <DevRunDock
+            kind="character"
+            subjectId={detail.id}
+            draftListenKey={detail.id}
+            draftRevision={draftRevision}
+            characterId={detail.id}
+            element={detail.element}
+            inDrawer
+            onLocateIssue={locateIssue}
+          />
+        </Drawer>
       ) : null}
-      {group === "ability" ? (
-        <AbilityGroupPage detail={detail} sub={groupSub} awakeCount={awakeCount} link={(s) => link("ability", s)} />
-      ) : group === "skill" ? (
-        <SkillGroupPage detail={detail} sub={groupSub} link={(s) => link("skill", s)}
-          onText={() => { location.hash = href(link("text")); }} />
-      ) : group === "text" ? (
-        <TextTab characterId={detail.id} />
-      ) : group === "portrait" ? (
-        <PortraitEditor characterId={detail.id} />
-      ) : group === "pixel" ? (
-        <PixelGroup characterId={detail.id} sub={groupSub} link={(s: PixelSub) => link("pixel", s)} />
-      ) : group === "wiki" ? (
-        <WikiCard cid={detail.id} />
-      ) : group === "variants" ? (
-        <VariantBatch key={detail.id} characterId={detail.id} />
-      ) : group === "handoff" ? (
-        <Handoff characterId={detail.id} />
-      ) : (
-        <VoiceTab characterId={detail.id} />
-      )}
-      {isAbilityGroup ? <PendingBar /> : null}
       {drawer === "changes" ? (
         <Drawer title={<>本次修改 <span class="small muted">{status?.label}</span></>} onClose={closeDrawer}>
           <ChangesPanel characterId={detail.id} openDelivery={sub ?? null} />

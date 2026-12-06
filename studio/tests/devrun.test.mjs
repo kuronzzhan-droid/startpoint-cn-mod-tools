@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import ts from "typescript";
+
+async function loadTs(relativePath, replacements = []) {
+  let source = await readFile(new URL(relativePath, import.meta.url), "utf8");
+  for (const [pattern, replacement] of replacements) {
+    source = source.replace(pattern, replacement);
+  }
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  });
+  return import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
+}
+
+const devrunApi = await loadTs("../src/devrunApi.ts", [
+  [/import \{ get \} from "\.\/requests";/, "const get = async (url) => (await fetch(url)).json();"],
+]);
+
+test("parseIssueRowKey handles bracket row index, skill slash tier, and plain keys", () => {
+  assert.deepEqual(devrunApi.parseIssueRowKey("1110031[0]"), { key: "1110031", rowIndex: 0, level: null });
+  assert.deepEqual(devrunApi.parseIssueRowKey("111003/2"), { key: "111003", rowIndex: 0, level: "2" });
+  assert.deepEqual(devrunApi.parseIssueRowKey("111003"), { key: "111003", rowIndex: null, level: null });
+});
+
+test("formatDelta respects lowerIsBetter for clearTime and deathCount", () => {
+  const faster = devrunApi.formatDelta(-2500, { kind: "ms", lowerIsBetter: true });
+  assert.deepEqual(faster, { text: "-2.5s", tone: "good" });
+
+  const slower = devrunApi.formatDelta(1500, { kind: "ms", lowerIsBetter: true });
+  assert.deepEqual(slower, { text: "+1.5s", tone: "bad" });
+
+  const moreDmg = devrunApi.formatDelta(350000, { kind: "damage" });
+  assert.equal(moreDmg.tone, "good");
+  assert.match(moreDmg.text, /^\+350\.0k$/);
+
+  const zero = devrunApi.formatDelta(0, { kind: "count", lowerIsBetter: true });
+  assert.deepEqual(zero, { text: "±0", tone: "neutral" });
+});
+
+test("aggregateBreakdown and aggregateByCharacter compute shares and sorted character deltas", () => {
+  const runs = [
+    {
+      damageBreakdown: { normalAttack: 100, skill: 500, powerFlip: 200, ability: 100, multiball: 100 },
+      byCharacter: [
+        { slot: 0, characterId: 111003, totalDamage: 600 },
+        { slot: 1, characterId: 111001, totalDamage: 400 },
+      ],
+    },
+    {
+      damageBreakdown: { normalAttack: 300, skill: 500, powerFlip: 0, ability: 100, multiball: 100 },
+      byCharacter: [
+        { slot: 0, characterId: 111003, totalDamage: 800 },
+        { slot: 1, characterId: 111001, totalDamage: 200 },
+      ],
+    },
+  ];
+  const baseRuns = [
+    {
+      byCharacter: [
+        { slot: 0, characterId: 111003, totalDamage: 500 },
+        { slot: 1, characterId: 111001, totalDamage: 300 },
+      ],
+    },
+  ];
+
+  const bd = devrunApi.aggregateBreakdown(runs);
+  assert.equal(bd.total, 1000);
+  const skillSeg = bd.segments.find((s) => s.key === "skill");
+  assert.equal(skillSeg.value, 500);
+  assert.equal(skillSeg.pct, 50);
+
+  const rows = devrunApi.aggregateByCharacter(runs, baseRuns);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].characterId, 111003);
+  assert.equal(rows[0].meanDamage, 700);
+  assert.equal(Math.round(rows[0].deltaPct), 40);
+  assert.equal(rows[1].characterId, 111001);
+  assert.equal(rows[1].deltaPct, 0);
+});
+
+test("bossQuestOption maps practice, boss_battle, and hard_multi to spec categories", () => {
+  assert.deepEqual(devrunApi.bossQuestOption({ id: "1", name: "木桩", kind: "practice" }), {
+    quest_category: 15, quest_id: 1, name: "木桩", kind: "practice", selector: undefined,
+  });
+  assert.equal(devrunApi.bossQuestOption({ id: "2001001", name: "领主", kind: "boss_battle" }).quest_category, 2);
+  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 7);
+});

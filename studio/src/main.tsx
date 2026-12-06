@@ -26,7 +26,7 @@ const OpeningConsole = lazyView(() => import("./views/OpeningConsole"), "Opening
 const Corridor = lazyView(() => import("./views/corridor/Corridor"), "Corridor");
 
 type Freshness = { loaded: string; latest: string | null; stale: boolean; error?: string };
-type Doctor = { items: { id: string; status: "ok" | "warn" | "fail"; current: string; fix: string }[] };
+type Doctor = { items: { id: string; status: "ok" | "info" | "warn" | "fail"; current: string; fix: string }[] };
 
 function App() {
   const route = useRoute();
@@ -36,7 +36,7 @@ function App() {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [freshness, setFreshness] = useState<Freshness | null>(null);
   const [doctor, setDoctor] = useState<Doctor | null>(null);
-  const doctorIssues = doctor?.items.filter((item) => item.status !== "ok") ?? [];
+  const doctorIssues = doctor?.items.filter((item) => item.status !== "ok" && item.status !== "info") ?? [];
 
   useEffect(() => {
     api.meta().then(setMeta, (e: Error) => setMetaError(e.message));

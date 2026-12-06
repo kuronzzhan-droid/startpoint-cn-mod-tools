@@ -1,0 +1,551 @@
+// Typed API wrappers and pure formatting/aggregation helpers for Unity DevRun.
+import { get } from "./requests";
+
+export type DevRunKind = "character" | "boss";
+
+export interface DevRunStatus {
+  wfcheck: {
+    configured: boolean;
+    exists: boolean;
+    available: boolean;
+    path: string | null;
+    error: string | null;
+    configKey: string;
+  };
+  player: {
+    configured: boolean;
+    exists: boolean;
+    available: boolean;
+    path: string | null;
+    reason: string | null;
+    error: string | null;
+    hint: string;
+    configKey: string;
+  };
+  unityMode: boolean;
+  gate: {
+    slots: number;
+    busy: number;
+    holders: string[];
+    available: boolean;
+    priorityActive?: boolean;
+    message: string;
+  };
+}
+
+export interface DevBattleCharacterSpec {
+  id: number;
+  level?: number;
+  evolution_level?: number;
+  over_limit_step?: number;
+  mana_node_ids?: "all" | "board1" | "none" | number[];
+  awake?: boolean;
+}
+
+export interface DevBattleEquipmentSpec {
+  id: number;
+  level?: number;
+  enhancement?: number;
+}
+
+export interface DevBattlePartySpec {
+  characters: (DevBattleCharacterSpec | null)[];
+  unison_characters: (DevBattleCharacterSpec | null)[];
+  equipments: (DevBattleEquipmentSpec | null)[];
+  ability_soul_ids: (number | null)[];
+}
+
+export interface DevBattleSpec {
+  quest_category: number | string;
+  quest_id: number;
+  seed?: string;
+  party: DevBattlePartySpec;
+  skill_demo?: boolean;
+  auto?: boolean;
+  time_limit_sec?: number;
+  result_path?: string;
+}
+
+export interface DevRunQuestOption {
+  quest_category: number;
+  quest_id: number;
+  name: string;
+  kind: string;
+  selector?: string;
+}
+
+export interface DevRunPresets {
+  element: string;
+  defaultQuest: DevRunQuestOption;
+  defaultParty: DevBattlePartySpec;
+  soloParty: DevBattlePartySpec;
+}
+
+export interface ValidationIssue {
+  table: string;
+  row_key: string;
+  column: string;
+  error_code: string;
+  message: string;
+  layer: "L1" | "L2" | "L3" | string;
+}
+
+export interface ValidationTiming {
+  build_ms?: number;
+  run_ms?: number;
+  total_ms?: number;
+  cache_hit?: boolean;
+}
+
+export interface ValidationReport {
+  ok: boolean;
+  summary: {
+    tables_checked: number;
+    rows_checked: number;
+    l2_checked: number;
+    dsl_checked: number;
+    assets_checked: number;
+    l1_issues: number;
+    l2_issues: number;
+    l3_issues: number;
+    target_tables: string[];
+  };
+  issues: ValidationIssue[];
+  timing?: ValidationTiming;
+  cached?: boolean;
+  draftHash?: string;
+  draftName?: string;
+  devDataDir?: string;
+  files?: string[];
+  revision?: number | null;
+}
+
+export interface DamageBreakdown {
+  normalAttack: number;
+  skill: number;
+  powerFlip: number;
+  powerFlipLv1?: number;
+  powerFlipLv2?: number;
+  powerFlipLv3?: number;
+  ability: number;
+  multiball: number;
+}
+
+export interface CharacterDamageSummary {
+  slot: number;
+  characterId: number;
+  unisonCharacterId?: number | null;
+  totalDamage: number;
+  normalAttackDamage: number;
+  skillDamageMain: number;
+  skillDamageUnison: number;
+  powerFlipDamage: number;
+  abilityDamage: number;
+  unisonAbilityDamage: number;
+  damageTaken: number;
+  damageReceiveCount: number;
+  deathCount: number;
+  skillInvokeCount: number;
+  directAttackCount: number;
+}
+
+export interface SeedRunResult {
+  seed: string;
+  clear: boolean;
+  outcome: string;
+  frames: number;
+  clearTime: number;
+  battleScore: number;
+  maxCombo: number;
+  maxPower: number;
+  totalDamage: number;
+  totalDamageWithoutOverdamage?: number;
+  damageBreakdown?: DamageBreakdown;
+  byCharacter?: CharacterDamageSummary[];
+  damageTaken: number;
+  damageReceiveCount?: number;
+  deathCount: number;
+  elapsedWallMs?: number;
+  exception?: string | null;
+}
+
+export interface MetricAggregate {
+  mean: number | null;
+  median: number | null;
+  worst: number | null;
+  best: number | null;
+}
+
+export interface SimulationSummary {
+  seeds: number;
+  clearCount: number;
+  clearRate: number;
+  clearTime: MetricAggregate;
+  clearTimeClearedOnly?: MetricAggregate;
+  totalDamage: MetricAggregate;
+  damageTaken: MetricAggregate;
+  deathCount: MetricAggregate;
+  battleScore?: MetricAggregate;
+  meanWallMs?: number;
+}
+
+export interface SimulationComparison {
+  clearRateDelta: number;
+  clearTimeMeanDelta: number | null;
+  clearTimeMedianDelta: number | null;
+  clearTimeWorstDelta: number | null;
+  totalDamageMeanDelta: number | null;
+  damageTakenMeanDelta: number | null;
+  deathCountMeanDelta: number | null;
+}
+
+export interface SimulationReport {
+  ok: boolean;
+  questCategory: number;
+  questId: number;
+  auto: boolean;
+  skillDemo: boolean;
+  runs: SeedRunResult[];
+  summary: SimulationSummary;
+  baseline_runs?: SeedRunResult[] | null;
+  baseline_summary?: SimulationSummary | null;
+  comparison?: SimulationComparison | null;
+  timing?: ValidationTiming;
+  cached?: boolean;
+  draftHash?: string;
+  draftName?: string;
+  devDataDir?: string;
+  spec?: DevBattleSpec;
+}
+
+export interface BattleResultPayload {
+  clear: boolean;
+  outcome: string;
+  questCategory?: number;
+  questId?: number;
+  seed?: string;
+  clearTime?: number;
+  battleScore?: number;
+  maxCombo?: number;
+  totalDamage?: number;
+  characterDeathCount?: number;
+  frames?: number;
+  exception?: string | null;
+}
+
+export interface BattleJob {
+  id: string;
+  kind: DevRunKind;
+  subjectId: string;
+  draftName: string;
+  status: "queued" | "starting" | "running" | "completed" | "failed" | "cancelled";
+  stageLabel: string;
+  gate: DevRunStatus["gate"];
+  devDataDir: string;
+  specPath: string;
+  resultPath: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  result: BattleResultPayload | null;
+  error: string | null;
+  exception: string | null;
+  exitCode: number | null;
+}
+
+export interface LastSimulateEntry {
+  draftName: string;
+  questCategory: number;
+  questId: number;
+  clearRate: number | null;
+  clearCount: number | null;
+  seeds: number | null;
+  updatedAt: string;
+}
+
+export class DevRunError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly path?: string | null) {
+    super(message);
+  }
+}
+
+function readToken(): string {
+  if (typeof document === "undefined") return "";
+  return document.querySelector<HTMLMetaElement>('meta[name="wf-studio-token"]')?.content ?? "";
+}
+
+async function postDevRun<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-WF-Studio-Token": readToken() },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
+  if (!response.ok) {
+    throw new DevRunError(data.error || `HTTP ${response.status}`, response.status, data.code, data.path);
+  }
+  return data as T;
+}
+
+export const devrunApi = {
+  status: (signal?: AbortSignal) => get<DevRunStatus>("/api/devrun/status", signal),
+  presets: (params: { characterId?: string; element?: string }, signal?: AbortSignal) => {
+    const qs = new URLSearchParams();
+    if (params.characterId) qs.set("characterId", params.characterId);
+    if (params.element) qs.set("element", params.element);
+    const suffix = qs.toString() ? "?" + qs.toString() : "";
+    return get<DevRunPresets>("/api/devrun/presets" + suffix, signal);
+  },
+  lastSimulate: (kind: DevRunKind, id: string, signal?: AbortSignal) =>
+    get<{ last: LastSimulateEntry | null }>(`/api/devrun/last-simulate?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, signal),
+  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[] }, signal?: AbortSignal) =>
+    postDevRun<ValidationReport>("/api/devrun/validate", body, signal),
+  simulate: (body: {
+    kind: DevRunKind;
+    id: string;
+    spec: DevBattleSpec;
+    seeds: number;
+    seedList?: string[];
+    baselineDir?: string;
+    requestId?: string;
+  }, signal?: AbortSignal) => postDevRun<SimulationReport>("/api/devrun/simulate", body, signal),
+  battle: (body: { kind: DevRunKind; id: string; spec: DevBattleSpec }) =>
+    postDevRun<BattleJob>("/api/devrun/battle", body),
+  job: (id: string, signal?: AbortSignal) => get<BattleJob>(`/api/devrun/jobs/${encodeURIComponent(id)}`, signal),
+  cancel: (id: string) => postDevRun<{ ok: boolean; id: string; status: string }>(`/api/devrun/jobs/${encodeURIComponent(id)}/cancel`, {}),
+};
+
+// ---------------------------------------------------------------------------
+// Pure helpers (unit-tested in studio/tests/devrun.test.mjs)
+
+export const DEFAULT_PRACTICE_QUEST: DevRunQuestOption = {
+  quest_category: 15,
+  quest_id: 1,
+  name: "练习木桩",
+  kind: "practice",
+};
+
+export function bossQuestCategory(kind: string): number {
+  if (kind === "practice") return 15;
+  if (kind === "hard_multi") return 7;
+  return 2; // boss_battle
+}
+
+export function bossQuestOption(item: { id: string; name: string; kind: string; selector?: string }): DevRunQuestOption {
+  const num = Number(item.id);
+  return {
+    quest_category: bossQuestCategory(item.kind),
+    quest_id: Number.isFinite(num) && num > 0 ? num : 1,
+    name: item.name || item.id,
+    kind: item.kind,
+    selector: item.selector,
+  };
+}
+
+/** Parse wfcheck row_key like "1110031[0]", "111003/1", "111003" into key + rowIndex/level. */
+export function parseIssueRowKey(rowKey: string): { key: string; rowIndex: number | null; level: string | null } {
+  const trimmed = (rowKey || "").trim();
+  const bracket = /^([^\[\]]+)\[(\d+)\]$/.exec(trimmed);
+  if (bracket) {
+    return { key: bracket[1], rowIndex: Number(bracket[2]), level: null };
+  }
+  const slash = /^([^/]+)\/(\d+)$/.exec(trimmed);
+  if (slash) {
+    return { key: slash[1], rowIndex: 0, level: slash[2] };
+  }
+  return { key: trimmed, rowIndex: null, level: null };
+}
+
+export function formatNumberCompact(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return (value / 1e9).toFixed(2) + "B";
+  if (abs >= 1e6) return (value / 1e6).toFixed(2) + "M";
+  if (abs >= 1e4) return (value / 1e3).toFixed(1) + "k";
+  if (Number.isInteger(value)) return value.toLocaleString("en-US");
+  return value.toFixed(1);
+}
+
+export function formatSecondsMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms)) return "—";
+  return (ms / 1000).toFixed(1) + "s";
+}
+
+export type DeltaTone = "good" | "bad" | "neutral";
+
+export function formatDelta(
+  delta: number | null | undefined,
+  opts: { lowerIsBetter?: boolean; kind: "pct" | "ms" | "damage" | "count" },
+): { text: string; tone: DeltaTone } {
+  if (delta === null || delta === undefined || !Number.isFinite(delta)) {
+    return { text: "—", tone: "neutral" };
+  }
+  const eps = opts.kind === "pct" ? 1e-4 : opts.kind === "ms" ? 50 : 0.05;
+  if (Math.abs(delta) < eps) {
+    return { text: "±0", tone: "neutral" };
+  }
+  const positive = delta > 0;
+  const sign = positive ? "+" : "";
+  const good = opts.lowerIsBetter ? !positive : positive;
+  let text: string;
+  if (opts.kind === "pct") text = `${sign}${(delta * 100).toFixed(1)}%`;
+  else if (opts.kind === "ms") text = `${sign}${(delta / 1000).toFixed(1)}s`;
+  else if (opts.kind === "damage") text = `${sign}${formatNumberCompact(delta)}`;
+  else text = `${sign}${delta.toFixed(2)}`;
+  return { text, tone: good ? "good" : "bad" };
+}
+
+export interface BreakdownSegment {
+  key: "normalAttack" | "skill" | "powerFlip" | "ability" | "multiball";
+  label: string;
+  value: number;
+  pct: number;
+}
+
+const BREAKDOWN_FIELDS: { key: BreakdownSegment["key"]; label: string }[] = [
+  { key: "normalAttack", label: "普攻" },
+  { key: "skill", label: "技能" },
+  { key: "powerFlip", label: "PF" },
+  { key: "ability", label: "能力" },
+  { key: "multiball", label: "协力球" },
+];
+
+export function aggregateBreakdown(runs: SeedRunResult[] | null | undefined): {
+  total: number;
+  segments: BreakdownSegment[];
+} {
+  if (!runs || runs.length === 0) {
+    return { total: 0, segments: BREAKDOWN_FIELDS.map((f) => ({ ...f, value: 0, pct: 0 })) };
+  }
+  const sums: Record<BreakdownSegment["key"], number> = {
+    normalAttack: 0, skill: 0, powerFlip: 0, ability: 0, multiball: 0,
+  };
+  for (const run of runs) {
+    const b = run.damageBreakdown;
+    if (!b) continue;
+    sums.normalAttack += Number(b.normalAttack || 0);
+    sums.skill += Number(b.skill || 0);
+    sums.powerFlip += Number(b.powerFlip || 0);
+    sums.ability += Number(b.ability || 0);
+    sums.multiball += Number(b.multiball || 0);
+  }
+  const n = runs.length;
+  const means = BREAKDOWN_FIELDS.map((f) => ({ ...f, value: sums[f.key] / n, pct: 0 }));
+  const total = means.reduce((acc, s) => acc + s.value, 0);
+  for (const seg of means) {
+    seg.pct = total > 0 ? (seg.value / total) * 100 : 0;
+  }
+  return { total, segments: means };
+}
+
+export interface CharacterDamageRow {
+  characterId: number;
+  unisonCharacterId: number | null;
+  slot: number;
+  meanDamage: number;
+  baselineDamage: number | null;
+  deltaPct: number | null;
+}
+
+export function aggregateByCharacter(
+  runs: SeedRunResult[] | null | undefined,
+  baselineRuns: SeedRunResult[] | null | undefined,
+): CharacterDamageRow[] {
+  const collect = (list: SeedRunResult[] | null | undefined) => {
+    const map = new Map<number, { sum: number; count: number; slot: number; unison: number | null }>();
+    if (!list) return map;
+    for (const run of list) {
+      for (const ch of run.byCharacter ?? []) {
+        const cur = map.get(ch.characterId) ?? { sum: 0, count: 0, slot: ch.slot, unison: ch.unisonCharacterId ?? null };
+        cur.sum += Number(ch.totalDamage || 0);
+        cur.count += 1;
+        map.set(ch.characterId, cur);
+      }
+    }
+    return map;
+  };
+  const after = collect(runs);
+  const before = collect(baselineRuns);
+  const rows: CharacterDamageRow[] = [];
+  for (const [cid, entry] of after.entries()) {
+    const meanDamage = entry.count ? entry.sum / entry.count : 0;
+    const base = before.get(cid);
+    const baselineDamage = base && base.count ? base.sum / base.count : null;
+    const deltaPct = baselineDamage !== null && baselineDamage > 0
+      ? ((meanDamage - baselineDamage) / baselineDamage) * 100
+      : null;
+    rows.push({
+      characterId: cid,
+      unisonCharacterId: entry.unison,
+      slot: entry.slot,
+      meanDamage,
+      baselineDamage,
+      deltaPct,
+    });
+  }
+  rows.sort((a, b) => b.meanDamage - a.meanDamage || a.slot - b.slot);
+  return rows;
+}
+
+// ---------------------------------------------------------------------------
+// Recent quests & boss clear-rate cache (client-side)
+
+const RECENT_QUESTS_KEY = "wf-studio-devrun-recent-quests-v1";
+const BOSS_CLEAR_RATE_KEY = "wf-studio-devrun-boss-clear-rate-v1";
+const clearRateListeners = new Set<(questId: string) => void>();
+
+export function readRecentQuests(): DevRunQuestOption[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_QUESTS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((q) => q && typeof q.quest_id === "number" && typeof q.name === "string").slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
+export function pushRecentQuest(quest: DevRunQuestOption): DevRunQuestOption[] {
+  if (quest.quest_category === 15 && quest.quest_id === 1) return readRecentQuests();
+  const prev = readRecentQuests().filter(
+    (q) => !(q.quest_category === quest.quest_category && q.quest_id === quest.quest_id),
+  );
+  const next = [quest, ...prev].slice(0, 5);
+  if (typeof localStorage !== "undefined") {
+    try { localStorage.setItem(RECENT_QUESTS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+  }
+  return next;
+}
+
+export function saveBossClearRate(questKey: string, rate: number | null): void {
+  if (rate === null || !Number.isFinite(rate)) return;
+  if (typeof localStorage !== "undefined") {
+    try {
+      const map = JSON.parse(localStorage.getItem(BOSS_CLEAR_RATE_KEY) || "{}");
+      map[questKey] = { clearRate: rate, updatedAt: Date.now() };
+      localStorage.setItem(BOSS_CLEAR_RATE_KEY, JSON.stringify(map));
+    } catch { /* ignore */ }
+  }
+  clearRateListeners.forEach((fn) => fn(questKey));
+}
+
+export function readBossClearRate(questKey: string): number | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const map = JSON.parse(localStorage.getItem(BOSS_CLEAR_RATE_KEY) || "{}");
+    const entry = map[questKey];
+    return typeof entry?.clearRate === "number" ? entry.clearRate : null;
+  } catch {
+    return null;
+  }
+}
+
+export function onBossClearRateChange(listener: (questKey: string) => void): () => void {
+  clearRateListeners.add(listener);
+  return () => { clearRateListeners.delete(listener); };
+}
+
+export function cloneParty(party: DevBattlePartySpec): DevBattlePartySpec {
+  return JSON.parse(JSON.stringify(party));
+}

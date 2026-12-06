@@ -1,0 +1,474 @@
+// Card B「数值预演」: quest/party/seeds/options form, 4 metric blocks with Δ, stacked damage bars, per-character table.
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { api, CharacterSummary } from "../../api";
+import { boss, BossListItem } from "../../bossApi";
+import {
+  aggregateBreakdown, aggregateByCharacter, bossQuestOption, DEFAULT_PRACTICE_QUEST, devrunApi,
+  DevBattlePartySpec, DevBattleSpec, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
+  formatDelta, formatNumberCompact, formatSecondsMs, pushRecentQuest, readRecentQuests,
+  saveBossClearRate, SimulationReport,
+} from "../../devrunApi";
+import { Avatar } from "../common";
+import { TeamEditorModal } from "./TeamEditorModal";
+
+const SEED_OPTIONS = [3, 5, 10] as const;
+
+export type PartyPresetMode = "default" | "solo" | "custom";
+
+export function SimulateCard({
+  kind,
+  subjectId,
+  draftRevision,
+  status,
+  issueCount,
+  presets,
+  selectedQuest,
+  onQuestChange,
+  siblingQuests,
+  partyMode,
+  onPartyModeChange,
+  party,
+  onPartyChange,
+  currentCharacterId,
+}: {
+  kind: DevRunKind;
+  subjectId: string;
+  draftRevision: string;
+  status: DevRunStatus | null;
+  issueCount: number;
+  presets: DevRunPresets | null;
+  selectedQuest: DevRunQuestOption;
+  onQuestChange: (q: DevRunQuestOption) => void;
+  siblingQuests?: DevRunQuestOption[];
+  partyMode: PartyPresetMode;
+  onPartyModeChange: (m: PartyPresetMode) => void;
+  party: DevBattlePartySpec | null;
+  onPartyChange: (p: DevBattlePartySpec) => void;
+  currentCharacterId?: string;
+}) {
+  const [seeds, setSeeds] = useState<number>(3);
+  const [autoPlay, setAutoPlay] = useState<boolean>(true);
+  const [timeLimitSec, setTimeLimitSec] = useState<number>(180);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+
+  const [recentQuests, setRecentQuests] = useState<DevRunQuestOption[]>(() => readRecentQuests());
+  const [questSearch, setQuestSearch] = useState("");
+  const [allQuests, setAllQuests] = useState<BossListItem[]>([]);
+  const [chars, setChars] = useState<CharacterSummary[]>([]);
+
+  const [running, setRunning] = useState(false);
+  const [seedStep, setSeedStep] = useState(1);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [report, setReport] = useState<SimulationReport | null>(null);
+
+  const cacheRef = useRef<Map<string, SimulationReport>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const reqIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (kind === "character") {
+      boss.list().then((r) => setAllQuests(r.items), () => setAllQuests([]));
+    }
+    api.characters().then((r) => setChars(r.characters), () => setChars([]));
+  }, [kind]);
+
+  useEffect(() => {
+    setReport(null);
+    setErrorMsg(null);
+  }, [kind, subjectId]);
+
+  // Estimate seed progress indicator while wfcheck simulate runs in-process.
+  useEffect(() => {
+    if (!running) { setSeedStep(1); return; }
+    setSeedStep(1);
+    const interval = setInterval(() => {
+      setSeedStep((s) => (s < seeds ? s + 1 : s));
+    }, 2200);
+    return () => clearInterval(interval);
+  }, [running, seeds]);
+
+  const charById = useMemo(() => new Map(chars.map((c) => [c.id, c])), [chars]);
+
+  const questHits = useMemo(() => {
+    const q = questSearch.trim().toLowerCase();
+    if (!q) return [];
+    const matches = allQuests.filter((item) =>
+      !item.bothBoss && (item.id.includes(q) || item.name.toLowerCase().includes(q) || item.selector.toLowerCase().includes(q)),
+    );
+    return matches.slice(0, 12).map((m) => bossQuestOption(m));
+  }, [allQuests, questSearch]);
+
+  const questDropdownItems = useMemo(() => {
+    if (kind === "boss") {
+      const list = siblingQuests && siblingQuests.length ? siblingQuests : [selectedQuest];
+      const hasSelected = list.some((q) => q.quest_category === selectedQuest.quest_category && q.quest_id === selectedQuest.quest_id);
+      return hasSelected ? list : [selectedQuest, ...list];
+    }
+    const items: DevRunQuestOption[] = [DEFAULT_PRACTICE_QUEST];
+    for (const r of recentQuests) {
+      if (!items.some((x) => x.quest_category === r.quest_category && x.quest_id === r.quest_id)) items.push(r);
+    }
+    if (!items.some((x) => x.quest_category === selectedQuest.quest_category && x.quest_id === selectedQuest.quest_id)) {
+      items.push(selectedQuest);
+    }
+    return items;
+  }, [kind, siblingQuests, recentQuests, selectedQuest]);
+
+  const questKey = (q: DevRunQuestOption) => `${q.quest_category}:${q.quest_id}`;
+  const wfAvailable = status ? status.wfcheck.available : true;
+
+  const runSimulate = () => {
+    if (!party) return;
+    const spec: DevBattleSpec = {
+      quest_category: selectedQuest.quest_category,
+      quest_id: selectedQuest.quest_id,
+      party,
+      auto: autoPlay,
+      skill_demo: false,
+      time_limit_sec: Math.max(10, Number(timeLimitSec) || 180),
+    };
+    const cacheKey = JSON.stringify({ kind, subjectId, draftRevision, spec, seeds });
+    const cached = cacheRef.current.get(cacheKey);
+    if (cached) {
+      setReport({ ...cached, cached: true });
+      setErrorMsg(null);
+      if (kind === "boss") saveBossClearRate(subjectId, cached.summary?.clearRate ?? null);
+      return;
+    }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const requestId = "sim-" + Math.random().toString(16).slice(2, 10);
+    reqIdRef.current = requestId;
+    setRunning(true);
+    setErrorMsg(null);
+
+    if (kind === "character") {
+      setRecentQuests(pushRecentQuest(selectedQuest));
+    }
+
+    devrunApi.simulate(
+      { kind, id: subjectId, spec, seeds, baselineDir: "default", requestId },
+      controller.signal,
+    ).then(
+      (res) => {
+        if (reqIdRef.current !== requestId) return;
+        cacheRef.current.set(cacheKey, res);
+        setReport(res);
+        setRunning(false);
+        if (kind === "boss") {
+          saveBossClearRate(subjectId, res.summary?.clearRate ?? null);
+        }
+      },
+      (err: Error) => {
+        if (reqIdRef.current !== requestId) return;
+        setRunning(false);
+        if (err.name !== "AbortError") setErrorMsg(err.message);
+      },
+    );
+  };
+
+  const cancelSimulate = () => {
+    const rid = reqIdRef.current;
+    abortRef.current?.abort();
+    if (rid) devrunApi.cancel(rid).catch(() => {});
+    setRunning(false);
+  };
+
+  const afterBreakdown = useMemo(() => aggregateBreakdown(report?.runs), [report]);
+  const beforeBreakdown = useMemo(() => aggregateBreakdown(report?.baseline_runs), [report]);
+  const charRows = useMemo(() => aggregateByCharacter(report?.runs, report?.baseline_runs), [report]);
+
+  const cmp = report?.comparison;
+  const sum = report?.summary;
+
+  return (
+    <section class="devrun-card" aria-label="数值预演">
+      <header class="devrun-card-head">
+        <h3>数值预演</h3>
+        {report?.cached ? <span class="devrun-chip">缓存</span> : null}
+        <span class="spacer" />
+        {report?.timing?.total_ms !== undefined ? (
+          <span class="small muted mono">{formatSecondsMs(report.timing.total_ms)}</span>
+        ) : null}
+      </header>
+
+      <div class="devrun-form">
+        <div class="devrun-field">
+          <label for="devrun-quest">关卡</label>
+          <div>
+            <select
+              id="devrun-quest"
+              value={questKey(selectedQuest)}
+              onChange={(e) => {
+                const val = (e.target as HTMLSelectElement).value;
+                const found = questDropdownItems.find((q) => questKey(q) === val);
+                if (found) onQuestChange(found);
+              }}
+            >
+              {questDropdownItems.map((q) => (
+                <option key={questKey(q)} value={questKey(q)}>
+                  {q.name}（{q.quest_id}）
+                </option>
+              ))}
+            </select>
+            {kind === "character" ? (
+              <div class="devrun-quest-search">
+                <input
+                  type="text"
+                  placeholder="搜索 quest id 或关卡名……"
+                  value={questSearch}
+                  onInput={(e) => setQuestSearch((e.target as HTMLInputElement).value)}
+                />
+                {questHits.length > 0 ? (
+                  <ul class="devrun-quest-hits">
+                    {questHits.map((q) => (
+                      <li key={questKey(q)}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onQuestChange(q);
+                            setRecentQuests(pushRecentQuest(q));
+                            setQuestSearch("");
+                          }}
+                        >
+                          <span>{q.name}</span>
+                          <span class="mono muted">{q.quest_id}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div class="devrun-field">
+          <label for="devrun-party">队伍</label>
+          <div class="devrun-field-ctrl">
+            <select
+              id="devrun-party"
+              value={partyMode}
+              onChange={(e) => {
+                const mode = (e.target as HTMLSelectElement).value as PartyPresetMode;
+                onPartyModeChange(mode);
+                if (mode === "default" && presets) onPartyChange(presets.defaultParty);
+                else if (mode === "solo" && presets) onPartyChange(presets.soloParty);
+                else if (mode === "custom") setTeamModalOpen(true);
+              }}
+            >
+              <option value="default">
+                {kind === "character" ? "当前角色 + 同属性常用队" : "推荐属性常用队"}
+              </option>
+              {kind === "character" ? <option value="solo">当前角色单人</option> : null}
+              <option value="custom">自定义…</option>
+            </select>
+            {partyMode === "custom" ? (
+              <button type="button" class="devrun-text-btn nowrap" onClick={() => setTeamModalOpen(true)}>
+                编辑
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div class="devrun-field">
+          <label>种子数</label>
+          <div class="segmented" role="group" aria-label="种子数">
+            {SEED_OPTIONS.map((n) => (
+              <button type="button" key={n} class={seeds === n ? "on" : ""} onClick={() => setSeeds(n)}>
+                {n}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div class="devrun-field">
+          <label>选项</label>
+          <div class="devrun-inline-opts">
+            <label class="check small">
+              <input
+                type="checkbox"
+                checked={autoPlay}
+                onChange={(e) => setAutoPlay((e.target as HTMLInputElement).checked)}
+              />
+              自动战斗
+            </label>
+            <label class="small muted" style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+              时限
+              <input
+                type="number"
+                min={10}
+                max={600}
+                value={timeLimitSec}
+                onInput={(e) => setTimeLimitSec(Number((e.target as HTMLInputElement).value) || 180)}
+              />
+              秒
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <div class="devrun-actions">
+        {!running ? (
+          <button
+            type="button"
+            class="primary"
+            disabled={!wfAvailable || !party}
+            onClick={runSimulate}
+          >
+            预演
+          </button>
+        ) : (
+          <>
+            <span class="devrun-chip running">
+              <span class="loading-ring" aria-hidden="true" /> 第 {seedStep}/{seeds} 种子
+            </span>
+            <button type="button" onClick={cancelSimulate}>取消</button>
+          </>
+        )}
+        {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
+      </div>
+
+      {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
+
+      {report && sum ? (
+        <>
+          <div class="devrun-metrics">
+            {(() => {
+              const d = formatDelta(cmp?.clearRateDelta, { kind: "pct" });
+              return (
+                <div class="devrun-metric">
+                  <span class="devrun-metric-label">通关率</span>
+                  <span class="devrun-metric-val">{(sum.clearRate * 100).toFixed(0)}%</span>
+                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                </div>
+              );
+            })()}
+            {(() => {
+              const d = formatDelta(cmp?.clearTimeMeanDelta, { kind: "ms", lowerIsBetter: true });
+              return (
+                <div class="devrun-metric">
+                  <span class="devrun-metric-label">平均通关时间</span>
+                  <span class="devrun-metric-val">{formatSecondsMs(sum.clearTime?.mean)}</span>
+                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                </div>
+              );
+            })()}
+            {(() => {
+              const d = formatDelta(cmp?.totalDamageMeanDelta, { kind: "damage" });
+              return (
+                <div class="devrun-metric">
+                  <span class="devrun-metric-label">平均总伤害</span>
+                  <span class="devrun-metric-val">{formatNumberCompact(sum.totalDamage?.mean)}</span>
+                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                </div>
+              );
+            })()}
+            {(() => {
+              const d = formatDelta(cmp?.deathCountMeanDelta, { kind: "count", lowerIsBetter: true });
+              return (
+                <div class="devrun-metric">
+                  <span class="devrun-metric-label">平均死亡次数</span>
+                  <span class="devrun-metric-val">
+                    {sum.deathCount?.mean !== null && sum.deathCount?.mean !== undefined
+                      ? sum.deathCount.mean.toFixed(1) : "—"}
+                  </span>
+                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                </div>
+              );
+            })()}
+          </div>
+
+          <div class="devrun-bars" aria-label="伤害构成">
+            <div class="small muted">伤害构成（悬停看数值与占比）</div>
+            {report.baseline_runs?.length ? (
+              <div class="devrun-bar-row">
+                <span class="muted">改前</span>
+                <div class="devrun-bar-track">
+                  {beforeBreakdown.segments.map((seg) => seg.pct > 0 ? (
+                    <div
+                      key={seg.key}
+                      class={"devrun-seg " + seg.key}
+                      style={{ width: `${seg.pct}%` }}
+                      title={`改前 ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
+                    />
+                  ) : null)}
+                </div>
+              </div>
+            ) : null}
+            <div class="devrun-bar-row">
+              <span>改后</span>
+              <div class="devrun-bar-track">
+                {afterBreakdown.segments.map((seg) => seg.pct > 0 ? (
+                  <div
+                    key={seg.key}
+                    class={"devrun-seg " + seg.key}
+                    style={{ width: `${seg.pct}%` }}
+                    title={`改后 ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
+                  />
+                ) : null)}
+              </div>
+            </div>
+            <div class="devrun-legend">
+              <span><i style={{ background: "#4dabf7" }} />普攻</span>
+              <span><i style={{ background: "#e8590c" }} />技能</span>
+              <span><i style={{ background: "#fab005" }} />PF</span>
+              <span><i style={{ background: "#7950f2" }} />能力</span>
+              <span><i style={{ background: "#20c997" }} />协力球</span>
+            </div>
+          </div>
+
+          {charRows.length > 0 ? (
+            <table class="devrun-char-table">
+              <thead>
+                <tr><th>角色</th><th class="num">总伤</th><th class="num">Δ%</th></tr>
+              </thead>
+              <tbody>
+                {charRows.map((row) => {
+                  const info = charById.get(String(row.characterId));
+                  const isCurrent = Boolean(currentCharacterId && String(row.characterId) === currentCharacterId);
+                  const dTone = row.deltaPct === null || Math.abs(row.deltaPct) < 0.05
+                    ? "neutral" : row.deltaPct > 0 ? "good" : "bad";
+                  return (
+                    <tr key={row.characterId} class={isCurrent ? "devrun-row-current" : ""}>
+                      <td>
+                        <div class="devrun-char-cell">
+                          <Avatar id={String(row.characterId)} element={info?.element ?? "—"} size={22} />
+                          <span title={info?.name ?? String(row.characterId)}>{info?.name ?? `#${row.characterId}`}</span>
+                        </div>
+                      </td>
+                      <td class="num mono">{formatNumberCompact(row.meanDamage)}</td>
+                      <td class={"num mono tone-" + dTone}>
+                        {row.deltaPct === null ? "—" : `${row.deltaPct > 0 ? "+" : ""}${row.deltaPct.toFixed(1)}%`}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : null}
+
+          <details class="devrun-raw">
+            <summary class="small muted">看原始数据</summary>
+            <pre class="mono">{JSON.stringify(report, null, 2)}</pre>
+          </details>
+        </>
+      ) : null}
+
+      {teamModalOpen && party ? (
+        <TeamEditorModal
+          party={party}
+          currentCharacterId={currentCharacterId}
+          onClose={() => setTeamModalOpen(false)}
+          onSave={(updated) => {
+            onPartyChange(updated);
+            onPartyModeChange("custom");
+            setTeamModalOpen(false);
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}

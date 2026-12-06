@@ -424,7 +424,9 @@ function EffectCard({ ws, entry, rows, index, row, columns, base, sameShape, fir
     if (event.key === "ArrowDown" && !last && structural) { event.preventDefault(); onMove(1); }
   };
   return (
-    <li class="effect-card" tabIndex={0} onKeyDown={onKey} aria-label={`效果 ${index + 1}`}>
+    <li class="effect-card" data-devrun-table={entry.table} data-devrun-key={entry.key}
+      data-devrun-row={String(index)} data-devrun-level={entry.level ?? ""}
+      tabIndex={0} onKeyDown={onKey} aria-label={`效果 ${index + 1}`}>
       <header>
         <span class="row-no">{entry.table === "action_skill" ? `档 ${entry.level}` : `效果 ${index + 1}`}</span>
         {awake ? <span class="tag awake">觉醒 c3={row[3]} Lv{row[4]}</span> : null}

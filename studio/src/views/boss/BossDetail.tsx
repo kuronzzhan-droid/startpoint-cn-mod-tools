@@ -17,12 +17,16 @@ import { BossEncounter, BossRewards, HiddenQuests, Src } from "./BossRead";
 import { BossBehavior } from "./BossBehavior";
 import { revisionKey } from "./bossOps";
 import { BossShopWeapons } from "./BossShopWeapons";
+import { BossStageOverview } from "./BossStageOverview";
 import { BossTerrain } from "./BossTerrain";
 import {
   fiveTier, MODE_LABEL, QUEST_ELEMENTS, questElement, shortName, useBossDrafts, useBossList,
 } from "./bossModel";
+import { bossQuestOption, ValidationIssue } from "../../devrunApi";
+import { DevRunDock, useIsNarrowDock } from "../devrun/DevRunDock";
 
 const TABS = [
+  { id: "overview", label: "总览" },
   { id: "encounter", label: "遭遇" },
   { id: "terrain", label: "地形" },
   { id: "rewards", label: "奖励" },
@@ -46,9 +50,11 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const [templates, setTemplates] = useState<BossTemplates | null>(null);
   const [options, setOptions] = useState<BossOptions | null>(null);
   const drawer = tab === "changes";
-  const [lastTab, setLastTab] = useState("encounter");
+  const [lastTab, setLastTab] = useState("overview");
   const wanted = tab && TAB_ALIAS[tab] ? TAB_ALIAS[tab] : tab;
-  const active = drawer ? lastTab : TABS.some((t) => t.id === wanted) ? wanted! : "encounter";
+  const active = drawer ? lastTab : TABS.some((t) => t.id === wanted) ? wanted! : "overview";
+  const narrowDock = useIsNarrowDock();
+  const [devrunOpen, setDevrunOpen] = useState(false);
   // Edit tabs stay mounted once opened so an unwritten edit survives a look at another tab.
   const [visited, setVisited] = useState<Set<string>>(new Set());
   useEffect(() => { if (!drawer) setLastTab(active); setVisited((v) => (v.has(active) ? v : new Set([...v, active]))); }, [active, drawer]);
@@ -100,9 +106,36 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const written = () => load();
   const host = (id: string, body: () => ComponentChildren) => (visited.has(id) || active === id
     ? <div class="boss-tab-host" hidden={active !== id}>{body()}</div> : null);
+  const initialQuest = bossQuestOption({ id: q.id, name: shortName(q.name), kind: q.kind, selector: q.selector });
+  const siblingQuests = (list?.items ?? [])
+    .filter((i) => i.kind === q.kind && i.group === q.group && !i.bothBoss)
+    .map((i) => bossQuestOption({ id: i.id, name: shortName(i.name), kind: i.kind, selector: i.selector }));
+  const locateIssue = (issue: ValidationIssue): boolean => {
+    const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
+    let targetTab: string | null = null;
+    if (tbl.includes("quest")) targetTab = "params";
+    else if (tbl.includes("zone") || tbl.includes("boss") || tbl.includes("zako")) targetTab = "encounter";
+    else if (tbl.includes("field") || tbl.includes("terrain")) targetTab = "terrain";
+    else if (tbl.includes("esdl") || tbl.includes("routine")) targetTab = "behavior";
+    if (!targetTab) return false;
+    location.hash = href(link(targetTab));
+    if (narrowDock) setDevrunOpen(false);
+    return true;
+  };
+  const checksPanel = (
+    <ChecksPanel
+      title={editing ? "预检" : "草稿检查"}
+      checks={checks}
+      state={editing ? (preview.state === "running" ? "running" : undefined) : undefined}
+      note={editing
+        ? doc.routing.kind === "BothBoss" ? "入口只读，不做预检。" : preview.state === "invalid" ? "输入有问题，先改正：" + (preview.note ?? "") : "未执行：还没有改动。改动后会自动预检。"
+        : changes.length ? "这份草稿没有检查结果。" : "未执行：这一关还没有草稿。到地形、商店与武器、行为或调整参数改动后会自动预检。"}>
+      {!editing && read.checks.length ? <p class="small muted">按当前视图重放草稿得到的结果。</p> : null}
+    </ChecksPanel>
+  );
 
   return (
-    <section class="page detail boss-detail-page">
+    <section class="page detail boss-detail-page has-devrun-dock">
       <BackLink />
       <header class="char-header boss-header">
         <ElementBadge element={element ?? "—"} />
@@ -116,6 +149,11 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
         </div>
         <div class="char-header-side">
           <div class="header-actions">
+            {narrowDock ? (
+              <button type="button" class="header-btn" onClick={() => setDevrunOpen(true)} title="打开校验、数值预演与游戏内试战">
+                试战
+              </button>
+            ) : null}
             <a class={"header-btn" + (status?.state === "dirty" ? " dirty" : status?.changes ? " saved" : "")}
               href={href(link("changes"))} title={status?.label ?? "无草稿改动"}>
               本次修改 <span class="count">{status?.changes ?? 0}</span>{status?.state === "dirty" ? <span class="dot" title="未保存" /> : null}
@@ -143,13 +181,17 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
         ))}
       </nav>
       {mode === "five" ? <a class="header-btn" href={href({ work: "content", shop: "boss", quest: "five-structure" })}>结构 · 五重轮次与词缀</a> : null}
-      <div class="boss-layout">
+      <div class={"boss-layout" + (narrowDock ? "" : " with-devrun-dock")}>
         <SiblingNav doc={doc} list={list} drafts={drafts} tab={active} />
         <div class="boss-main">
-          {doc.routing.kind === "BothBoss" && !editing ? (
+          {doc.routing.kind === "BothBoss" && !editing && active !== "overview" ? (
             <Notice kind="warn">这是五重决战的<strong>入口</strong>（BothBoss 路由），只读：它按两轮选择把玩家送进隐藏关，自己不是战斗内容，也不能作新建共同决战的模板。</Notice>
           ) : null}
-          {doc.routing.kind === "BothBoss" && active === "encounter" ? <HiddenQuests doc={doc} /> : null}
+          {active === "overview" ? (
+            <BossStageOverview doc={doc} questId={read.questId} rev={rev}
+              onJump={(t) => { location.hash = href(link(t)); }} />
+          ) : null}
+          {doc.routing.kind === "BothBoss" && (active === "encounter" || active === "overview") ? <HiddenQuests doc={doc} /> : null}
           {active === "encounter" ? <BossEncounter doc={doc} /> : active === "rewards" ? <BossRewards doc={doc} /> : null}
           {host("terrain", () => <BossTerrain doc={doc} questId={read.questId} rev={rev} list={list} options={options}
             onPreview={previewFor("terrain")} onWritten={written} />)}
@@ -161,16 +203,37 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
               onWritten={(w) => { if (w === read.questId) load(); }} />
           </div>
         </div>
-        <ChecksPanel
-          title={editing ? "预检" : "草稿检查"}
-          checks={checks}
-          state={editing ? (preview.state === "running" ? "running" : undefined) : undefined}
-          note={editing
-            ? doc.routing.kind === "BothBoss" ? "入口只读，不做预检。" : preview.state === "invalid" ? "输入有问题，先改正：" + (preview.note ?? "") : "未执行：还没有改动。改动后会自动预检。"
-            : changes.length ? "这份草稿没有检查结果。" : "未执行：这一关还没有草稿。到地形、商店与武器、行为或调整参数改动后会自动预检。"}>
-          {!editing && read.checks.length ? <p class="small muted">按当前视图重放草稿得到的结果。</p> : null}
-        </ChecksPanel>
+        {!narrowDock ? (
+          <div class="boss-right-rail">
+            <DevRunDock
+              kind="boss"
+              subjectId={read.questId}
+              draftListenKey={bossKey(read.questId)}
+              draftRevision={rev}
+              element={element}
+              initialQuest={initialQuest}
+              siblingQuests={siblingQuests}
+              onLocateIssue={locateIssue}
+            />
+            {checksPanel}
+          </div>
+        ) : checksPanel}
       </div>
+      {narrowDock && devrunOpen ? (
+        <Drawer title="试战" onClose={() => setDevrunOpen(false)}>
+          <DevRunDock
+            kind="boss"
+            subjectId={read.questId}
+            draftListenKey={bossKey(read.questId)}
+            draftRevision={rev}
+            element={element}
+            initialQuest={initialQuest}
+            siblingQuests={siblingQuests}
+            inDrawer
+            onLocateIssue={locateIssue}
+          />
+        </Drawer>
+      ) : null}
       {drawer ? (
         <Drawer title={<>本次修改 <span class="small muted">{status?.label}</span></>} onClose={closeDrawer}>
           <ChangesPanel characterId={questId} subject={subject} openDelivery={sub ?? null}
