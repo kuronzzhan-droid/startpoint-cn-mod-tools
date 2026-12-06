@@ -1,0 +1,106 @@
+"""HTTP routes for Unity DevRun (validate, simulate, in-game battle, status, presets)."""
+from __future__ import annotations
+
+import re
+
+from .devrun import DevRunConfigError, DevRunService
+from .drafts import DraftError
+
+
+class DevRunRoutes:
+    def __init__(self, app, *, service: DevRunService | None = None):
+        self.app = app
+        self.service = service or DevRunService(app)
+
+    def _run(self, fn):
+        from .server import json_response
+        try:
+            return json_response(fn())
+        except DevRunConfigError as exc:
+            return json_response(exc.payload(), exc.status)
+
+    def status(self, query):
+        from .server import json_response
+        return json_response(self.service.status())
+
+    def presets(self, query):
+        from .server import json_response
+        character_id = (query.get("characterId") or [None])[0]
+        element = (query.get("element") or [None])[0]
+        return json_response(self.service.presets(character_id=character_id, element=element))
+
+    def last_simulate(self, query):
+        from .server import json_response
+        kind = (query.get("kind") or ["boss"])[0]
+        subject_id = (query.get("id") or [""])[0]
+        if not subject_id:
+            return json_response({"last": None})
+        return json_response({"last": self.service.last_simulate(kind, subject_id)})
+
+    def _subject(self, body: dict) -> tuple[str, str]:
+        kind = str(body.get("kind") or "character").strip()
+        subject_id = str(body.get("id") or body.get("characterId") or body.get("quest") or "").strip()
+        if not subject_id:
+            raise DraftError("缺少草稿标识 id")
+        return kind, subject_id
+
+    def validate(self, query, body):
+        kind, subject_id = self._subject(body)
+        tables = body.get("tables")
+        if tables is not None and not isinstance(tables, list):
+            raise DraftError("tables 必须是数组")
+        return self._run(lambda: self.service.validate(
+            kind,
+            subject_id,
+            all_tables=bool(body.get("allTables") or body.get("all_tables")),
+            tables=tables,
+            no_l2=bool(body.get("noL2") or body.get("no_l2")),
+            no_l3=bool(body.get("noL3") or body.get("no_l3")),
+        ))
+
+    def simulate(self, query, body):
+        kind, subject_id = self._subject(body)
+        spec = body.get("spec")
+        seeds = body.get("seeds", 3)
+        seed_list = body.get("seedList") or body.get("seed_list")
+        if seed_list is not None and not isinstance(seed_list, list):
+            raise DraftError("seedList 必须是数组")
+        baseline_dir = str(body.get("baselineDir") or body.get("baseline_dir") or "default")
+        request_id = body.get("requestId") or body.get("request_id")
+        return self._run(lambda: self.service.simulate(
+            kind,
+            subject_id,
+            spec=spec,
+            seeds=seeds,
+            seed_list=seed_list,
+            baseline_dir=baseline_dir,
+            request_id=str(request_id) if request_id else None,
+        ))
+
+    def battle(self, query, body):
+        kind, subject_id = self._subject(body)
+        spec = body.get("spec")
+        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec))
+
+    def job(self, query, job_id: str):
+        from .server import error, json_response
+        snapshot = self.service.get_job(job_id)
+        if snapshot is None:
+            return error(404, f"未找到试战任务：{job_id}")
+        return json_response(snapshot)
+
+    def cancel(self, query, body, job_id: str):
+        from .server import json_response
+        return json_response(self.service.cancel_job(job_id))
+
+    def routes(self):
+        return [
+            ("GET", re.compile(r"^/api/devrun/status$"), self.status),
+            ("GET", re.compile(r"^/api/devrun/presets$"), self.presets),
+            ("GET", re.compile(r"^/api/devrun/last-simulate$"), self.last_simulate),
+            ("POST", re.compile(r"^/api/devrun/validate$"), self.validate),
+            ("POST", re.compile(r"^/api/devrun/simulate$"), self.simulate),
+            ("POST", re.compile(r"^/api/devrun/battle$"), self.battle),
+            ("GET", re.compile(r"^/api/devrun/jobs/(?P<job_id>[A-Za-z0-9_-]+)$"), self.job),
+            ("POST", re.compile(r"^/api/devrun/jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel$"), self.cancel),
+        ]

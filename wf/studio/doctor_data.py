@@ -54,6 +54,7 @@ def checks(add, *, fast=False, source=None, server_dir=None):
 
     def apks():
         from .delivery_safety import resolve_apks
+        from .devrun import is_unity_mode
         data, _ = paths.profile_data()
         configured = data.get("client_apks", {})
         if not isinstance(configured, dict):
@@ -61,9 +62,14 @@ def checks(add, *, fast=False, source=None, server_dir=None):
         files = [p for name in configured for p in resolve_apks(name)]
         missing = sum(not p.is_file() for p in files)
         empty = sum(not resolve_apks(name) for name in configured)
-        return ("ok" if files and not missing and not empty else "fail",
-                f"client_apks: {len(configured)} 个档案，配置 {len(files)} 个，缺少 {missing} 个，空列表 {empty} 个" +
-                ("；未配置会跳过撞名检查" if not files else "；这里只检查存在性，不证明 APK 身份"))
+        ok = bool(files and not missing and not empty)
+        detail = (f"client_apks: {len(configured)} 个档案，配置 {len(files)} 个，缺少 {missing} 个，空列表 {empty} 个"
+                  + ("；未配置会跳过撞名检查" if not files else "；这里只检查存在性，不证明 APK 身份"))
+        if ok:
+            return "ok", detail
+        if is_unity_mode():
+            return "info", f"Unity 模式已启用（devrun.player_exe 存在），APK 缺失不阻塞；{detail}"
+        return "fail", detail
 
     add("client_apks", apks, "在本机 profile 的 client_apks.<档案名> 配置 APK 路径列表；勿提交 APK")
 

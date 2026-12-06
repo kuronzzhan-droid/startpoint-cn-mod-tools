@@ -160,6 +160,9 @@ class StudioApp:
         from .corridor.routes import CorridorRoutes
         self.corridor = CorridorRoutes(self)
         self.routes.extend(self.corridor.routes())
+        from .devrun_routes import DevRunRoutes
+        self.devrun = DevRunRoutes(self)
+        self.routes.extend(self.devrun.routes())
 
     # -- dispatch -------------------------------------------------------
     def dispatch(self, method: str, path: str, query: dict[str, list[str]], body=None) -> Response | None:
