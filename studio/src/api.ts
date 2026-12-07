@@ -696,7 +696,7 @@ export interface HouseRuleState {
 
 export interface TextField {
   translation?: import("./abilityGlossary").TranslationSource;
-  surface: "action_skill" | "desc_override" | "custom_ability_string";
+  surface: "character_text" | "action_skill" | "desc_override" | "custom_ability_string";
   location: string;
   key: string;
   value: string;
@@ -706,6 +706,9 @@ export interface TextField {
   enhancement: boolean;
   tier?: string;
   field?: "c0" | "c1";
+  column?: "0" | "3";
+  label?: string;
+  clientMirror?: string | null;
   /** Exact slot label of a desc_override (desc_override_<slot row c0>), or 「未挂接」. */
   slot?: string;
   /** Slot main-limit: all rows / some rows / none (ability c1 ≠ true). */
@@ -733,6 +736,7 @@ export interface OverrideSlot {
   main: "all" | "some" | "none";
   owners: string[];
   rows: number;
+  overrideSources: { fromLevel: number; key: string | null; value: string | null }[];
 }
 
 export interface TextPanel {

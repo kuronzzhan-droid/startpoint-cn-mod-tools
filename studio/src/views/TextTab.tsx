@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { ability, onDraftChange, OverrideSlot, TextField, TextPanel, TextRuleRecord } from "../api";
 import { Notice } from "./common";
 import { editedLocations, useWorkspace } from "./AbilityEditor";
-import { setCustom, setSkillText, sharedId, tierOps } from "./abilityModel";
+import { setCustom, setIdentityText, setSkillText, sharedId, tierOps } from "./abilityModel";
 import { InfoTip } from "./Delivery";
 import { lookupCaps, useCaps } from "../clientProfile";
 import { CapChip } from "./ClientProfile";
@@ -20,19 +20,30 @@ export function TextTab({ characterId }: { characterId: string }) {
   const ws = useWorkspace();
   const [panel, setPanel] = useState<TextPanel | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = () => ability.text(characterId).then((p) => { setPanel(p); setError(null); }, (e: Error) => setError(e.message));
   useEffect(() => {
+    let active = true;
+    let request = 0;
+    const load = () => {
+      const id = ++request;
+      ability.text(characterId).then((next) => {
+        if (active && id === request) { setPanel(next); setError(null); }
+      }, (e: Error) => {
+        if (active && id === request) setError(e.message);
+      });
+    };
     setPanel(null);
+    setError(null);
     load();
-    return onDraftChange((changed) => { if (changed === characterId) load(); });
+    const unsubscribe = onDraftChange((changed) => { if (changed === characterId) load(); });
+    return () => { active = false; unsubscribe(); };
   }, [characterId]);
 
   if (error) {
     return <Notice kind="error">读取文案失败：{error}{/server_dir|服务端镜像/.test(error) ? "（启动编辑台时需加 --server-dir 指向服务端镜像根）" : ""}</Notice>;
   }
-  if (!panel || !ws) return <div class="loading">正在读取文案……</div>;
+  if (!panel || panel.characterId !== characterId || !ws) return <div class="loading">正在读取文案……</div>;
 
-  const live = ws.lint;
+  const live = ws.lint?.characterId === characterId ? ws.lint : null;
   const view = (location: string): TextField | undefined =>
     live?.fields.find((f) => f.location === location) ?? panel.fields.find((f) => f.location === location);
   const skill = panel.fields.filter((f) => f.surface === "action_skill");
@@ -40,6 +51,7 @@ export function TextTab({ characterId }: { characterId: string }) {
   const custom = panel.fields.filter((f) => f.surface === "custom_ability_string");
   const tiers = [...new Set(skill.map((f) => f.tier!))].sort();
   const p = ws.pending;
+  const edited = editedLocations(p);
   const skillLocked = tierOps(p).length > 0 || p.attach.some((a) => a.table === "action_skill")
     ? "技能档位或技能键有未写入的修改；技能文本请在写入后另起一次修改。" : null;
   const skillShared = panel.skillOwners.length > 1;
@@ -49,7 +61,7 @@ export function TextTab({ characterId }: { characterId: string }) {
   return (
     <div class="board text-tab">
       <p class="hint">
-        改动通过统一的文案检查写入：技能名和描述同时改客户端与两份服务器文本，覆盖文案和技能强化文本只在客户端。
+        角色名、称号、技能及队长名同步到客户端与适用的服务器文本镜像。覆盖文案和技能强化文本由客户端读取。
         「待验证」= 规则只认得列举出的写法，没命中不等于合格，需要人工看。
         <InfoTip text={`技术细节：wf text；action_skill c0/c1、character_text 镜像列（c4–c10）、server/ 下 character_text.json 与 character_text_rank_p5b.json；desc_override / custom_ability_string 是客户端专属表。检查依据「${panel.standard.name}」v${panel.standard.version}。`} />
         <br />快捷键：Ctrl+Enter 确认当前文本框，Esc 还原，Ctrl+S 写入草稿。
@@ -65,6 +77,16 @@ export function TextTab({ characterId }: { characterId: string }) {
       <p class="small muted">{panel.standard.note}</p>
 
       <article class="ability">
+        <header><h3>角色名与称号</h3><InfoTip text="角色名来自 character_text c0，称号来自 c3。" /></header>
+        {panel.fields.filter((field) => field.surface === "character_text").map((field) => {
+          const column = field.column!;
+          return <TextFieldEditor key={field.location} field={view(field.location) ?? field} label={field.label ?? ""}
+            original={field.value} value={p.identityText[column]?.new ?? field.value} edited={edited.has(field.location)}
+            onChange={(value) => ws.update((pending) => setIdentityText(pending, column, field.value, value))} />;
+        })}
+      </article>
+
+      <article class="ability">
         <header>
           <h3>技能名与描述</h3>
           <span class="muted key" title="技能键（action_skill）">键 {panel.skillKey}</span>
@@ -75,17 +97,21 @@ export function TextTab({ characterId }: { characterId: string }) {
         <p class="small muted">各档写法须一致（数值可以不同）；技能描述只写技能本身，不重复队长技/能力里的强化效果。改任何一档都会核对全部档位的原文。</p>
         <div class="tier-grid">
           {tiers.map((tier) => (
-            <section class="tier-text">
+            <section class="tier-text" key={tier}>
               <h4>档 {tier}</h4>
               {(["c0", "c1"] as const).map((column) => {
                 const field = view(`action_skill.${tier}.${column}`)!;
                 const original = panel.fields.find((f) => f.location === field.location)!.value;
                 const pendingValue = p.text.find((t) => t.key === panel.skillKey && t.level === tier && t.column === column)?.new;
                 return (
-                  <TextFieldEditor field={field} label={column === "c0" ? "技能名" : "技能描述"} multiline={column === "c1"}
-                    value={pendingValue ?? original} original={original} disabled={!!skillLocked}
-                    edited={editedLocations(p).has(field.location)}
-                    onChange={(value) => ws.update((q) => setSkillText(q, panel.skillKey, tier, column, original, value))} />
+                  <div key={field.location}>
+                    <TextFieldEditor field={field} label={column === "c0" ? "技能名" : "技能描述"} multiline={column === "c1"}
+                      value={pendingValue ?? original} original={original} disabled={!!skillLocked}
+                      edited={edited.has(field.location)}
+                      onChange={(value) => ws.update((q) => setSkillText(q, panel.skillKey, tier, column, original, value))} />
+                    <p class="small muted">来源 action_skill {column}{field.clientMirror !== field.value
+                      ? <span class="warn-text"> · 角色文案表当前为「{field.clientMirror ?? "空"}」</span> : null}</p>
+                  </div>
                 );
               })}
             </section>
@@ -98,11 +124,12 @@ export function TextTab({ characterId }: { characterId: string }) {
         <header>
           <h3>能力 / 队长技覆盖文案</h3>
           <span class="tag">{overrides.length} 条</span>
-          <InfoTip text="desc_override_<槽里行的 c0>：客户端按这个键找覆盖文案，找到就整槽替换面板描述。" />
+          <InfoTip text="客户端按等级筛选词条，再取首行 c0 查 desc_override_<c0>。命中后替换该槽的描述。" />
         </header>
         <p class="small muted">覆盖文案替换面板对数据行的自动描述：只写满级数值（面板只显示一个值）；一行一条效果，句末不加句号；
           队长槽不写「自身为队长时」；主位限定的槽每一行都要以主位图标开头。</p>
-        {panel.slots.map((slot) => <SlotOverride panel={panel} slot={slot} view={view} />)}
+        {panel.slots.map((slot) => <SlotOverride key={slot.slot} panel={panel} slot={slot} view={view}
+          live={live?.slots.find((candidate) => candidate.slot === slot.slot && candidate.key === slot.key)} />)}
         {unattached.length ? (
           <section class="slot-override">
             <h4>未挂接 <span class="small muted">（没有哪个槽的行对应这个键，面板不会显示）</span></h4>
@@ -136,40 +163,45 @@ export function TextTab({ characterId }: { characterId: string }) {
 }
 
 /** One slot: its override (exact key desc_override_<row c0>), or a button to create one. */
-function SlotOverride({ panel, slot, view }: { panel: TextPanel; slot: OverrideSlot; view: (location: string) => TextField | undefined }) {
+function SlotOverride({ panel, slot, view, live }: { panel: TextPanel; slot: OverrideSlot; live?: OverrideSlot;
+  view: (location: string) => TextField | undefined }) {
   const ws = useWorkspace()!;
   const existing = slot.existing.map((key) => panel.fields.find((f) => f.key === key && f.surface === "desc_override"))
     .filter(Boolean) as TextField[];
   const creating = ws.pending.custom.filter((c) => c.section === "desc_override" && c.old === null && slot.overrideKeys.includes(c.key));
-  const newKey = slot.overrideKeys[0];
+  const keys = [...new Set(slot.overrideSources.flatMap((source) =>
+    source.key && slot.overrideKeys.includes(source.key) ? [source.key] : []))];
+  const newKeys = keys.filter((key) => !slot.existing.includes(key) && !creating.some((edit) => edit.key === key));
   const head = (
     <h4>
       {slot.label} <span class="mono small muted" title="词条键">{slot.key}</span>
       {MAIN_LABEL[slot.main] ? <span class="tag main-tag" title="能力 c1≠true：只在主位生效，面板每行带主位图标">{MAIN_LABEL[slot.main]}</span> : null}
     </h4>
   );
-  if (existing.length || creating.length) {
-    return (
-      <section class="slot-override">
-        {head}
-        {existing.map((f) => <CustomEditor field={view(f.location) ?? f} original={f.value} owners={f.owners} label="" slot={slot} />)}
-        {creating.map((c) => (
-          <CustomEditor field={view(`desc_override.${c.key}`) ?? placeholderField(c.key, slot)} original={null}
-            owners={slot.owners} label="新建" slot={slot} />
-        ))}
-      </section>
-    );
-  }
+  const sources = (live ?? slot).overrideSources;
+  const levelLabel = slot.table === "leader_ability" ? "进化等级" : "觉醒等级";
   return (
-    <section class="slot-override empty">
+    <section class={"slot-override" + (existing.length || creating.length ? "" : " empty")}>
       {head}
-      <p class="small muted">没有覆盖文案：面板显示数据行自动描述。</p>
-      {newKey ? (
-        <button class="small-btn" onClick={() => ws.update((p) => setCustom(p, "desc_override", newKey, null,
-          slot.main === "all" ? panel.mainIcon : "", slot.owners))} title={`新键 ${newKey}`}>
-          新建覆盖文案
-        </button>
-      ) : <span class="small muted">这个槽的行没有名字列（c0），不能挂覆盖文案。</span>}
+      {sources.map((source, index) => {
+        const end = sources[index + 1]?.fromLevel;
+        const range = sources.length === 1 ? "" : end === undefined ? `${levelLabel} ≥ ${source.fromLevel} · `
+          : end === source.fromLevel + 1 ? `${levelLabel} ${source.fromLevel} · `
+          : `${levelLabel} ${source.fromLevel}–${end - 1} · `;
+        return <p key={source.fromLevel} class="small muted">{range}{source.key === null ? "无生效词条"
+          : source.value === null ? "客户端按数据行生成描述" : <span class="mono">覆盖来源 {source.key}</span>}</p>;
+      })}
+      {existing.map((f) => <CustomEditor key={f.key} field={view(f.location) ?? f} original={f.value}
+        owners={f.owners} label={keys.includes(f.key) ? "" : "非首个生效行"} slot={slot} />)}
+      {creating.map((c) => (
+        <CustomEditor key={c.key} field={view(`desc_override.${c.key}`) ?? placeholderField(c.key, slot)} original={null}
+          owners={slot.owners} label="新建" slot={slot} />
+      ))}
+      {newKeys.map((key) => <button key={key} class="small-btn"
+        onClick={() => ws.update((p) => setCustom(p, "desc_override", key, null,
+          slot.main === "all" ? panel.mainIcon : "", slot.owners))} title={`新键 ${key}`}>
+        新建覆盖文案{keys.length > 1 ? ` ${key}` : ""}
+      </button>)}
     </section>
   );
 }
@@ -244,7 +276,7 @@ function CustomEditor({ field, original, owners, label, slot }: {
 export function PanelPreview({ text }: { text: string }) {
   return (
     <div class="panel-preview" aria-label="面板预览">
-      <span class="small muted">面板预览</span>
+      <span class="small muted">覆盖文案预览</span>
       {text.split("\n").map((line) => {
         const parts = line.split("<icon id='main'>");
         return (
@@ -263,32 +295,28 @@ function TextFieldEditor({ field, label, value, original, multiline, disabled, e
   field: TextField; label: string; value: string; original: string; multiline?: boolean; disabled?: boolean;
   edited: boolean; onChange: (value: string) => void;
 }) {
-  const [local, setLocal] = useState(value);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => setLocal(value), [value]);
-  const commit = (next: string) => { window.clearTimeout(timer.current); if (next !== value) onChange(next); };
-  const onInput = (next: string) => {
-    setLocal(next);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => commit(next), 500);
-  };
+  const focusValue = useRef(value);
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey || !multiline)) { e.preventDefault(); commit(local); }
-    if (e.key === "Escape") { e.stopPropagation(); window.clearTimeout(timer.current); setLocal(value); }
+    if (e.isComposing) return;
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey || !multiline)) {
+      e.preventDefault();
+      focusValue.current = value;
+    }
+    if (e.key === "Escape") { e.stopPropagation(); onChange(focusValue.current); }
   };
-  const changedFromDraft = local !== original;
+  const changedFromDraft = value !== original;
   const differsFromBase = field.base !== null && field.base !== undefined && field.base !== original;
   const props = {
     class: "text-input" + (changedFromDraft ? " changed" : "") + (field.problems && edited ? " problem" : ""),
-    value: local, disabled, "aria-label": `${label || field.key} ${field.location}`,
-    onInput: (e: Event) => onInput((e.target as HTMLInputElement).value),
-    onBlur: () => commit(local), onKeyDown: onKey,
+    value, disabled, "aria-label": `${label || field.key} ${field.location}`,
+    onInput: (e: Event) => onChange((e.target as HTMLInputElement).value),
+    onFocus: () => { focusValue.current = value; }, onKeyDown: onKey,
   };
   return (
     <div class="text-field">
-      <TranslationBadge value={local !== field.value ? { source: "人工", uncertain: false, reason: "正在编辑", evidence: [] } : field.translation} />
+      <TranslationBadge value={value !== field.value ? { source: "人工", uncertain: false, reason: "正在编辑", evidence: [] } : field.translation} />
       {label ? <span class="field-label">{label}</span> : null}
-      {multiline ? <textarea rows={Math.min(8, Math.max(2, local.split("\n").length + 1, Math.ceil(local.length / 64) + 1))} {...props} /> : <input {...props} />}
+      {multiline ? <textarea rows={Math.min(8, Math.max(2, value.split("\n").length + 1, Math.ceil(value.length / 64) + 1))} {...props} /> : <input {...props} />}
       {changedFromDraft && original ? <p class="small muted was">草稿当前：{original}</p> : null}
       {differsFromBase ? <p class="small muted was" title="当前视图里、这份草稿之前的文本">改动前：{field.base || "（空）"}</p> : null}
       <FieldRules field={field} edited={edited} />
@@ -355,11 +383,12 @@ function ServerCompare({ panel }: { panel: TextPanel }) {
   const s = panel.server;
   const mismatches = s.columns.filter((c) => !c.match);
   const source = s.effectiveSource.split("/").pop();
+  const layer = s.inRank ? s.inBase ? "p5b 整行覆盖 base" : "仅 rank" : s.inBase ? "仅 base" : "两份镜像都没有此角色";
   return (
     <details class="server-compare" open={mismatches.length > 0}>
       <summary>
         服务器上实际生效的文本 {mismatches.length ? <span class="rs rs-bad">与客户端不一致 {mismatches.length}</span> : <span class="rs rs-ok">与客户端一致</span>}
-        <InfoTip text={`生效来源 ${source}${s.rankOverridesBase ? "（p5b 整行覆盖 base）" : s.inBase ? "（仅 base）" : "（两份镜像都没有此角色）"}。${s.rule}`} />
+        <InfoTip text={`生效来源 ${source}（${layer}）。${s.rule}`} />
       </summary>
       <table class="compare-table">
         <thead><tr><th>内容</th><th>客户端</th><th>服务器生效</th><th /></tr></thead>
@@ -382,24 +411,25 @@ function LeaderName({ panel }: { panel: TextPanel }) {
   const ws = useWorkspace()!;
   const current = panel.leaderName.characterText ?? "";
   const value = ws.pending.leaderName?.new ?? current;
-  const [local, setLocal] = useState(value);
-  useEffect(() => setLocal(value), [value]);
+  const focusValue = useRef(value);
   const commit = (next: string) => ws.update((p) => ({ ...p, leaderName: next === current ? null : { old: current, new: next } }));
   const mismatch = panel.leaderName.character !== panel.leaderName.characterText;
   return (
     <article class="ability">
       <header>
         <h3>队长名</h3>
-        <InfoTip text="写入 character_text c10，同时同步 character c18 与两份服务器文本" />
+        <InfoTip text="写入 character_text c10，同时同步 character c18 与适用的服务器文本镜像。" />
         {mismatch ? <span class="rs rs-bad">两处不一致</span> : <span class="rs rs-ok">一致</span>}
       </header>
       <p class="small muted">换了队长技之后通常要改这里。</p>
       <div class="text-field">
-        <input class={"text-input" + (local !== current ? " changed" : "")} value={local} aria-label="队长名"
-          onInput={(e) => setLocal((e.target as HTMLInputElement).value)} onBlur={() => commit(local)}
+        <input class={"text-input" + (value !== current ? " changed" : "")} value={value} aria-label="队长名"
+          onFocus={() => { focusValue.current = value; }}
+          onInput={(e) => commit((e.target as HTMLInputElement).value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") { e.preventDefault(); commit(local); }
-            if (e.key === "Escape") { e.stopPropagation(); setLocal(value); }
+            if (e.isComposing) return;
+            if (e.key === "Enter") { e.preventDefault(); focusValue.current = value; }
+            if (e.key === "Escape") { e.stopPropagation(); commit(focusValue.current); }
           }} />
         {mismatch ? <p class="small warn-text">另一处（角色表）当前为「{panel.leaderName.character}」。</p> : null}
       </div>

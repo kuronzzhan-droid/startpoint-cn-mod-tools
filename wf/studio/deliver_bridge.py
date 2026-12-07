@@ -139,15 +139,15 @@ def compile_draft(source, store, changeset, *, server_dir=None, client_profile=N
     if any(change["kind"] == "skill_template" for change in changeset["changes"]):
         from .character_clone import overlay_source
         from .skill_template_compile import compile_skill_template
+        from .skill_template_text import finish_template_edits, server_character_mirror
         skill_members, skill_changes, skill_checks = compile_skill_template(
             overlay_source(source, members) if members else source, store, changeset,
             official_source=source, server_dir=server_dir)
         members.update(skill_members)
         changes.extend(skill_changes)
         checks.extend(skill_checks)
-    if any(change["kind"] == "skill_template" for change in changeset["changes"]):
-        from .skill_template_text import server_mirrors
-        server_mirrors(members, changeset["characterId"], server_dir, servers, server_before)
+        finish_template_edits(source, changeset, server_dir, members, servers, server_before, changes, checks)
+        server_character_mirror(members, changeset["characterId"], server_dir, servers, server_before)
     if not members:
         raise DraftError("草稿没有生成客户端成员")
     from wf.text.draft import check_compiled_text

@@ -5,12 +5,12 @@ from copy import deepcopy
 
 from wf.balance.engine import _assert_equal
 from wf.rules.catalog import with_metadata
-from wf.text.model import CHARACTER, CHARACTER_TEXT, CUSTOM, LEADER, custom_text
+from wf.text.model import ACTION_SKILL, CHARACTER, CHARACTER_TEXT, CUSTOM, LEADER, custom_text
 
 from . import character_create
 from .ability import _fingerprints, _finish, _guard_inputs, _identity, _requests, describe_state
 from .ability_engine import EditState, apply_operation, leader_precedents, validate_formal_rows
-from .ability_text import apply_character_text, seed_character_mirrors, workspace_for
+from .ability_text import apply_character_text, seed_character_mirrors, split_operations, workspace_for
 from .character_strings import EMPTY, bound_rows, private_references, validate_invokes
 from .clone_ids import character_claims, character_collisions
 from .drafts import DraftError, new_change_id, now, sha256, status, validate
@@ -19,8 +19,8 @@ from .ids import canonical
 
 def _leader_name(state, cid, text):
     columns = text.get("character_text", {})
-    if set(columns) - {"10"} or "action_skill" in text:
-        raise DraftError("Formal ability editing text accepts leader c10 and ability strings only")
+    if set(columns) - {"0", "3", "10"}:
+        raise DraftError("Formal character text accepts name c0, title c3 and leader name c10")
     change = columns.get("10")
     if change:
         _assert_equal(state.character(cid)[18], change["old"], f"character/{cid} c18")
@@ -75,6 +75,20 @@ def _replay(source, candidate, draft, requests, *, server_dir, rank_text, extra=
         raise DraftError(f"character/{cid}: formal character key already exists in the base")
     if type(rank_text) is not bool:
         raise DraftError("rank_text must describe whether the sparse rank row applies")
+    from wf.balance.rows import join_leaf, split_leaf
+    from .skill_template_text import sync_skill_columns
+    table = state.table(CHARACTER_TEXT)
+    leaf = table[cid]
+    text_rows = split_leaf(leaf, "character_text")
+    if len(text_rows) != 1:
+        raise DraftError(f"character_text/{cid}: expected one native row")
+    skills = state.table(ACTION_SKILL).get(character[8])
+    if not isinstance(skills, dict) or character[8] != draft["code"]:
+        raise DraftError(f"action_skill/{character[8]}: expected the formal character's private skill")
+    sync_skill_columns(text_rows[0], skills)
+    updated = join_leaf(leaf, text_rows)
+    if updated != leaf:
+        state.write_table(CHARACTER_TEXT, {**table, cid: updated})
     text_row = seed_character_mirrors(state, cid, server_dir=server_dir, rank_text=rank_text)
     _assert_equal(character[18], text_row[10], f"character/{cid} c18 / character_text c10")
     identity = character_claims(draft)
@@ -91,9 +105,17 @@ def _replay(source, candidate, draft, requests, *, server_dir, rank_text, extra=
         if index == len(requests):
             _guard_inputs(state, draft)
         validate(request, "abilityRequest")
-        text = request.get("text", {})
+        text = dict(request.get("text", {}))
+        operations, skill_text = split_operations(request.get("operations", []))
+        if skill_text:
+            if "action_skill" in text:
+                raise DraftError("action_skill text must appear in operations or text, not both")
+            if any(op["key"] != character[8] or op.get("character", cid) != cid
+                   for op in request["operations"] if op["table"] == "action_skill"):
+                raise DraftError(f"action_skill text must target {character[8]} on character {cid}")
+            text["action_skill"] = skill_text
         leader_name = _leader_name(state, cid, text)
-        _operate(state, cid, request.get("operations", ()), identity, authored, leader_name)
+        _operate(state, cid, operations, identity, authored, leader_name)
         if leader_name and state.character(cid)[17] in EMPTY:
             raise DraftError(f"character/{cid}: leader name requires a bound leader key")
         shared.update(canonical("string_id", key) for key in request.get("shared_strings", ()))
@@ -161,6 +183,16 @@ class CharacterAbilityEditor:
         custom = workspace.table(CUSTOM)
         strings = {key: custom_text(custom[key]) for key in workspace.custom_keys(cid)}
         return {**describe_state(state, cid), "revision": draft["revision"], "strings": strings}
+
+    def text_panel(self, cid, text=None, *, light=False):
+        """Read or lint TextTab from the same revision and mirrors as formal ability replay."""
+        from .text_panel import state_panel
+        draft = self.store.load(cid)
+        if not draft:
+            raise DraftError(f"formal character draft is missing: {cid}")
+        state, _ = self._edit(cid, draft)
+        _check_claims(self.source, self.store, draft, self.server_dir)
+        return {**state_panel(self.source, state, cid, text=text, light=light), "revision": draft["revision"]}
 
     def _prepare(self, cid, request, revision):
         draft = character_create._current(self.store, cid, revision)

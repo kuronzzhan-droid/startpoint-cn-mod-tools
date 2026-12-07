@@ -216,12 +216,16 @@ def compile_clone(source, store, draft, *, server_dir=None, **pf_options):
         extra_assertions.extend(summons["changes"])
         checks.extend(summons["checks"])
     skill_assertions = []
-    if any(change["kind"] == "skill_template" for change in draft["changes"]):
+    text_servers, text_before = dict(ability["servers"]), dict(ability["server_before"])
+    has_template = any(change["kind"] == "skill_template" for change in draft["changes"])
+    if has_template:
         from .skill_template_compile import compile_skill_template
+        from .skill_template_text import finish_template_edits
         added, skill_assertions, skill_checks = compile_skill_template(
             overlay_source(source, members), store, draft, official_source=source, server_dir=server_dir)
         members.update(added)
         checks.extend(skill_checks)
+        finish_template_edits(source, draft, server_dir, members, text_servers, text_before, skill_assertions, checks)
     cid = draft["characterId"]
     final = overlay_source(source, members)
     row = final.table("character")[cid][0]
@@ -249,15 +253,12 @@ def compile_clone(source, store, draft, *, server_dir=None, **pf_options):
     clients = {logical: raw for (kind, logical), raw in members.items() if kind == "common" and logical.endswith(".orderedmap")}
     servers, before = server_files(clients, cid, server_dir)
     # Clone five-table merge uses the final client text. Extra text mirrors retain their own assertions.
-    for target, raw in ability["servers"].items():
-        if target not in servers:
+    for target, raw in text_servers.items():
+        if has_template or target not in servers:
             servers[target] = raw
-            before[target] = ability["server_before"][target]
+            before[target] = text_before[target]
     assertions = [{"kind": "character_clone", "from": clone_change(draft)["params"]["spec"]["from"], "to": cid,
                    "code": draft["code"], "manaNodes": clone_change(draft)["params"]["manaNodes"]},
                   *media.assertions, *skill_assertions, *ability["changes"]]
     assertions.extend(extra_assertions)
-    if any(c["kind"] == "skill_template" for c in draft["changes"]):
-        from .skill_template_text import server_mirrors
-        server_mirrors(members, cid, server_dir, servers, before)
     return members, servers, before, assertions, checks

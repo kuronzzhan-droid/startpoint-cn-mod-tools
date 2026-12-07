@@ -1271,7 +1271,8 @@
           "then": {
             "properties": {
               "target": {"type": "object", "additionalProperties": false, "required": ["character"],
-                         "properties": {"character": {"$ref": "#/$defs/characterId"}}},
+                         "properties": {"character": {"$ref": "#/$defs/characterId"},
+                                        "phase": {"const": "after_skill_template"}}},
               "params": {"type": "object", "additionalProperties": false, "required": ["requests", "inputSha256"],
                          "properties": {"reservations": {"$ref": "#/$defs/reservations"},
                            "requests": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/abilityRequest"}},

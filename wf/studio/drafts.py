@@ -252,6 +252,10 @@ class DraftStore:
             gone = [c for c in changeset["changes"] if c["id"] == change_id]
             if not gone:
                 raise DraftError(f"草稿里没有改动 {change_id}")
+            if any(c["kind"] == "skill_template" for c in gone) and any(
+                    c["kind"] == "ability_edit" and c["target"].get("phase") == "after_skill_template"
+                    for c in changeset["changes"]):
+                raise DraftError("技能模板有后续词条或文案改动，请先撤销该组改动")
             if any(c["kind"] == "speech_rows" for c in gone):
                 from .speech import guard_revert
                 guard_revert(changeset, gone, speech_baseline)

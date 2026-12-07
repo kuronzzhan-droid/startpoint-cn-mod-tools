@@ -48,7 +48,8 @@ def load_mirrors(state, server_dir=None, *, server_text=None, server_rank=None):
         return
     paths = (server_text, server_rank)
     if server_dir is not None:
-        paths = tuple(Path(server_dir) / target for target in SERVER_TARGETS)
+        from .skill_template_text import mirror_location
+        paths = tuple(Path(server_dir) / mirror_location(server_dir, target) for target in SERVER_TARGETS)
     if any(path is None for path in paths):
         raise ValueError("文本修改需要显式指定两份服务端镜像（server_dir 或 server_text/server_rank）")
     paths = tuple(Path(path) for path in paths)
@@ -125,8 +126,8 @@ def apply_character_text(state, cid, sections, *, references, private_names, own
 def workspace_for(state):
     """Read-only wf text workspace of the state (cached table parses and mirror documents)."""
     workspace = _ReadWorkspace(state)
-    workspace.server_raws = dict(state.servers)
-    workspace.server_docs = {key: perf.mirror(value, shared=True) for key, value in state.servers.items()}
+    workspace.server_raws = {**state.server_original, **state.servers}
+    workspace.server_docs = {key: perf.mirror(value, shared=True) for key, value in workspace.server_raws.items()}
     workspace.server_raw = workspace.server_raws.get(SERVER_TARGETS[0])
     workspace.server = workspace.server_docs.get(SERVER_TARGETS[0])
     return workspace
