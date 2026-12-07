@@ -115,6 +115,34 @@ export interface TrialPlan {
 export interface DeployEntry { at: string; action: string; from?: string; to?: string; result?: string;
   health?: Record<string, Json>; preflight?: Record<string, Json>; open_runs?: number; exit?: number }
 
+export type ShopKind = "character" | "weapon" | "soul" | "relic" | "service";
+export interface ShopField {
+  role: string; path: string; value: Json; reason: string | null;
+  label?: string; type?: string; min?: number; max?: number;
+}
+export interface ShopEntry { id: string; values: Record<string, Json>; reasons: Record<string, string | null> }
+export interface ShopContext {
+  revision: number; identity?: string; fields?: ShopField[]; entries?: Record<ShopKind, ShopEntry[]>;
+  preview_available?: boolean; issue?: PoolIssue;
+}
+export interface ShopShelf {
+  gold: number | string; refresh_count: number; discount: string | null;
+  supply_slots: number | null; supplies_owned: number | null;
+  stock: { slot: number; id: string | number; type: string; price: number | string | null;
+    base_price: number | string | null; sold: boolean; half_price: boolean;
+    unavailable_reason: string | null; duplicate_markup_bps: number | null; modes: string[] | null }[];
+  services: Record<string, Json>;
+}
+interface ShopRun {
+  matched: boolean; issues?: PoolIssue[]; difference?: { path: string };
+  shops: { seat: number; node: number; before: ShopShelf | null; error?: { code: string };
+    refresh?: { quoted: number | null; charged: number; error: string | null; shelf: ShopShelf | null }[] }[];
+}
+export interface ShopPreview {
+  revision: number; request?: PoolRequest; issue?: PoolIssue; baseline?: ShopRun; draft?: ShopRun;
+  first_difference?: { path: string } | null;
+}
+
 export const corridor = {
   status: () => get<CorridorStatus>("/api/corridor/status"),
   registry: () => get<Registry>("/api/corridor/registry"),
@@ -122,6 +150,9 @@ export const corridor = {
   character: (id: string) => get<{ revision: number; item: PoolItem; master: Record<string, Json> }>(`/api/corridor/characters/${id}`),
   weapons: (q: string) => get<PoolPage>("/api/corridor/weapons?" + q),
   souls: (q: string) => get<PoolPage>("/api/corridor/souls?" + q),
+  shopRules: () => get<ShopContext>("/api/corridor/shop-rules"),
+  previewShop: (revision: number, request: PoolRequest) =>
+    post<ShopPreview>("/api/corridor/shop-rules/preview", { revision, ...request }),
   poolRules: () => get<PoolContext>("/api/corridor/pool-rules"),
   previewPools: (revision: number, request: PoolRequest) =>
     post<PoolPreview>("/api/corridor/pool-rules/preview", { revision, ...request }),

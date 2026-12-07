@@ -80,7 +80,9 @@
         if (observer) observer.begin(poolWalk && lane === 'solo');
         try {
           const body = bodyFor(step, script.seed, now);
-          value = poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
+          const shopWalk = script.shop_trace && ['shop_walk', 'room_shop_walk'].includes(step.op);
+          value = shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
+            : poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
             : JSON.parse(dispatch(step.op, JSON.stringify(body)));
         } catch (error) {
           return {op: step.op, error: {name: error.name, message: error.message}, thrown: true};

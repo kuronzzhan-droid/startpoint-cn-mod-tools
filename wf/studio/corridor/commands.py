@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 
-from . import jsonio, rulesfields, sr006
+from . import jsonio, rulesfields, shop_rules, sr006
 from .effects import BUILTIN_RELIC_ALIASES, COMBAT_UNITS, EVENT_EFFECT_TYPES, RARITIES, RELIC_KINDS, templates
 from .workspace import (event_keys, new_option_id, next_id, option_key, relic_keys, remove_locale_keys,
                         replace_option_keys, set_locale)
@@ -239,6 +239,8 @@ class Batch:
 
 # ---------------------------------------------------------------- handlers
 def cmd_rules_set(b: Batch, cmd):
+    if b.ws["source"].get("rule_target") and shop_rules.applies(cmd):
+        return cmd_shop_set(b, {**cmd, "role": "rules"})
     path = cmd.get("path")
     field = rulesfields.BY_PATH.get(path)
     if field is None:
@@ -382,10 +384,28 @@ def cmd_act_policy(b, cmd):
     return {"act": act}
 
 
+def _shop_target(batch):
+    if batch.pool_target is None:
+        raise CommandError("SHOP_TARGET_UNAVAILABLE")
+    return batch.pool_target
+
+
+def cmd_shop_set(batch, cmd):
+    if cmd.keys() != {"op", "role", "path", "value"}:
+        raise CommandError("INVALID_SHOP_FIELD")
+    return shop_rules.edit_global(batch.ws, _shop_target(batch), role=cmd["role"], path=cmd["path"], value=cmd["value"])
+
+
 def cmd_shop_override(b, cmd):
+    if b.ws["source"].get("rule_target"):
+        return shop_rules.edit_override(b.ws, _shop_target(b), cmd, _apply_shop_override)
+    return _apply_shop_override(b.policy, cmd)
+
+
+def _apply_shop_override(policy, cmd):
     kind = cmd.get("kind")
     item = cmd.get("id")
-    shop = b.policy["shop"]
+    shop = policy.setdefault("shop", {})
     fields = {k: v for k, v in cmd.items() if k not in ("op", "kind", "id")}
     if kind == "service":
         if item not in ("heal", "refresh", "upgrade_character", "upgrade_weapon", "extract_soul"):
@@ -814,6 +834,7 @@ HANDLERS = {
     "soul.set": cmd_soul_set,
     "encounter.policy": cmd_encounter_policy,
     "act.policy": cmd_act_policy,
+    "shop.set": cmd_shop_set,
     "shop.override": cmd_shop_override,
     "relic.create": cmd_relic_create,
     "relic.update": cmd_relic_update,

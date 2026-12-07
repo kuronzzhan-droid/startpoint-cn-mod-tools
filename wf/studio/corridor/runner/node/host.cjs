@@ -49,7 +49,12 @@ function run(request) {
   evaluate(gunzipSync(Buffer.from(request.source, 'base64')).toString('utf8'), 'corridor-runtime.js');
   if (request.case.pool_trace) {
     evaluate(readFileSync(join(__dirname, '..', 'pool_trace.js'), 'utf8'), 'pool-trace.js');
+  }
+  if (request.case.pool_trace || request.case.shop_trace) {
     evaluate(readFileSync(join(__dirname, '..', 'pool_walk.js'), 'utf8'), 'pool-walk.js');
+  }
+  if (request.case.shop_trace) {
+    evaluate(readFileSync(join(__dirname, '..', 'shop_walk.js'), 'utf8'), 'shop-walk.js');
   }
   evaluate(readFileSync(join(__dirname, '..', 'dispatch.js'), 'utf8'), 'oracle-dispatch.js');
   context.oracleRequest = JSON.stringify({

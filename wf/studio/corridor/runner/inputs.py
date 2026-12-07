@@ -4,6 +4,7 @@ import gzip
 import json
 from pathlib import Path
 import re
+import struct
 import zlib
 
 from ..jsonio import sha256
@@ -97,3 +98,34 @@ def read_bundle(manifest_path, *, manifest_sha256, lane, rules_id, profile, flag
         packed.append(data)
     return LockedBundle(lane, manifest_sha256, rules_id,
                         dict(content_version=content_version, profile=profile, flags=dict(flags)), *packed)
+
+
+def vfs_member_hashes(bundle, keys):
+    """Hash selected exact WFVFS1 members without resolving aliases."""
+    try:
+        raw = gzip.decompress(bundle.vfs_gzip)
+        if raw[:8] != b"WFVFS1\0\0":
+            raise ValueError("header")
+        count, = struct.unpack_from("<I", raw, 8)
+        i = 12
+        pending = {key.encode("utf-8"): key for key in keys}
+        digests = {}
+        for _ in range(count):
+            size, = struct.unpack_from("<I", raw, i)
+            i += 4
+            key = pending.get(raw[i:i + size])
+            i += size
+            size, = struct.unpack_from("<I", raw, i)
+            i += 4
+            if i + size > len(raw):
+                raise ValueError("entry size")
+            if key is not None:
+                if key in digests:
+                    raise ValueError("duplicate requested member")
+                digests[key] = sha256(raw[i:i + size])
+            i += size
+        if i != len(raw):
+            raise ValueError("trailing bytes")
+    except (EOFError, OSError, ValueError, struct.error, zlib.error) as error:
+        raise InputError("INVALID_VFS", "/bundle/vfs") from error
+    return digests

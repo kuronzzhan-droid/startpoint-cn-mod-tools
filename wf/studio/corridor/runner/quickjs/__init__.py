@@ -38,10 +38,16 @@ class QuickJs:
             if status:
                 raise RuntimeError(f"QuickJS VFS status {status}")
             self._invoke(handle, self.dll.wf_qjs_eval, source, len(source), b"corridor-runtime.js", 30000)
+            observers = []
             if case.get("pool_trace"):
-                for name in ("pool_trace.js", "pool_walk.js"):
-                    observer = DRIVER.with_name(name).read_bytes()
-                    self._invoke(handle, self.dll.wf_qjs_eval, observer, len(observer), name.encode("ascii"), 30000)
+                observers.append("pool_trace.js")
+            if case.get("pool_trace") or case.get("shop_trace"):
+                observers.append("pool_walk.js")
+            if case.get("shop_trace"):
+                observers.append("shop_walk.js")
+            for name in observers:
+                observer = DRIVER.with_name(name).read_bytes()
+                self._invoke(handle, self.dll.wf_qjs_eval, observer, len(observer), name.encode("ascii"), 30000)
             self._invoke(handle, self.dll.wf_qjs_eval, driver, len(driver), b"oracle-dispatch.js", 30000)
             request = encode(dict(lane=bundle.lane, expected=bundle.identity,
                                   flag_keys=sorted(bundle.identity["flags"]), case=case))

@@ -5,7 +5,7 @@ import json
 import re
 import threading
 
-from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, pool_rules, release, rulesfields, sr006
+from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, pool_rules, release, rulesfields, shop_rules, sr006
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
 from .runner.inputs import InputError
 from .source_map import RuleSourceError, capability_gaps, check_workspace_target, field_matrix, load_rule_target
@@ -130,6 +130,7 @@ class CorridorService:
             ("GET", re.compile(p + r"/characters/(?P<cid>\d+)$"), self.character),
             ("GET", re.compile(p + r"/weapons$"), self.weapons),
             ("GET", re.compile(p + r"/souls$"), self.souls),
+            ("GET", re.compile(p + r"/shop-rules$"), self.shop_context),
             ("GET", re.compile(p + r"/pool-rules$"), self.pool_context),
             ("GET", re.compile(p + r"/relics$"), self.relics),
             ("GET", re.compile(p + r"/sr006$"), self.get_sr006),
@@ -149,6 +150,7 @@ class CorridorService:
             ("POST", re.compile(p + r"/import/source$"), self.import_source),
             ("POST", re.compile(p + r"/import/workspace$"), self.import_workspace),
             ("POST", re.compile(p + r"/commands$"), self.commands),
+            ("POST", re.compile(p + r"/shop-rules/preview$"), self.shop_preview),
             ("POST", re.compile(p + r"/pool-rules/preview$"), self.pool_preview),
             ("POST", re.compile(p + r"/validate$"), self.post_validate),
             ("POST", re.compile(p + r"/build$"), self.build),
@@ -222,6 +224,40 @@ class CorridorService:
         if self._rule_target is None:
             raise InputError("POOL_TARGET_UNAVAILABLE", "/source/rule_target")
         return load_rule_target(self._rule_target)
+
+    def _shop_target(self, *, load=True):
+        if self._rule_target is None:
+            raise InputError("SHOP_TARGET_UNAVAILABLE", "/source/rule_target")
+        return load_rule_target(self._rule_target) if load else self._rule_target
+
+    def shop_context(self, query):
+        ws = self.workspace()
+        try:
+            return {**shop_rules.context(ws, self._shop_target()),
+                    "preview_available": self._pool_engines is not None}
+        except InputError as exc:
+            return {"revision": ws["revision"], "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": ws["revision"], "issue": _pool_source_issue(exc)}
+
+    def shop_preview(self, query, body):
+        if set(body) != {"revision", "seed", "element_mode", "seats"}:
+            raise StoreError("请求只接受 revision / seed / element_mode / seats")
+        expected = self._expected(body)
+        ws = self.workspace()
+        if ws["revision"] != expected:
+            raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}，请求基于 {expected}），请刷新后重新预览")
+        try:
+            source = self._shop_target(load=False)
+            if self._pool_engines is None:
+                check_workspace_target(ws, load_rule_target(source))
+                raise InputError("SHOP_ORACLE_UNAVAILABLE", "/preview")
+            request = {key: body[key] for key in ("seed", "element_mode", "seats")}
+            return shop_rules.preview(ws, source, request, self._pool_engines)
+        except InputError as exc:
+            return {"revision": expected, "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": expected, "issue": _pool_source_issue(exc)}
 
     def pool_context(self, query):
         ws = self.workspace()
@@ -583,7 +619,10 @@ class CorridorService:
                 isinstance(cmd, dict) and cmd.get("op") in ("pool.mod_weight", "pool.policy") for cmd in commands
             )
             try:
-                pool_target = self._pool_target() if has_pool_edits else None
+                has_shop_edits = bool(ws["source"].get("rule_target")) and isinstance(commands, list) and any(
+                    isinstance(cmd, dict) and shop_rules.applies(cmd) for cmd in commands
+                )
+                pool_target = self._pool_target() if has_pool_edits else self._shop_target() if has_shop_edits else None
                 new, results = cmds.apply(ws, commands, self.master(), pool_target=pool_target)
             except (cmds.CommandError, RuleSourceError, InputError) as exc:
                 raise StoreError(str(exc)) from None

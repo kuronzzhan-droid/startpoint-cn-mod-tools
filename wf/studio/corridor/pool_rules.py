@@ -1,12 +1,10 @@
 """C01 pool inputs and C02's read-only, same-seed draw observations."""
 from dataclasses import dataclass
-import gzip
 import math
-import struct
 
 from . import catalog, jsonio
 from .oracle import compare_draft, first_difference
-from .runner.inputs import InputError
+from .runner.inputs import InputError, vfs_member_hashes
 from .runner import node
 from .source_map import check_workspace_target, field_matrix, load_rule_target, project_loaded_inputs
 
@@ -121,32 +119,9 @@ def edit_mod(workspace, target, patch):
 
 
 def _vfs_pool_hashes(bundle, keys):
-    """Verify exact VFS members, including the MOD config consumed by require()."""
     try:
-        raw = gzip.decompress(bundle.vfs_gzip)
-        if raw[:8] != b"WFVFS1\0\0":
-            raise ValueError("header")
-        count, = struct.unpack_from("<I", raw, 8)
-        i = 12
-        pending = {key.encode("utf-8"): key for key in keys}
-        digests = {}
-        for _ in range(count):
-            size, = struct.unpack_from("<I", raw, i)
-            i += 4
-            key = pending.get(raw[i:i + size])
-            i += size
-            size, = struct.unpack_from("<I", raw, i)
-            i += 4
-            if i + size > len(raw):
-                raise ValueError("entry size")
-            if key is not None:
-                if key in digests:
-                    raise ValueError("duplicate pool input")
-                digests[key] = jsonio.sha256(raw[i:i + size])
-            i += size
-        if i != len(raw):
-            raise ValueError("trailing bytes")
-    except (EOFError, OSError, ValueError, struct.error) as error:
+        digests = vfs_member_hashes(bundle, set(keys) | {MOD_CONFIG})
+    except InputError as error:
         raise InputError("INVALID_POOL_VFS", "/bundle/vfs") from error
     if MOD_CONFIG not in digests:
         raise InputError("MOD_WEIGHT_UNAVAILABLE", f"/bundle/vfs/{MOD_CONFIG}")
