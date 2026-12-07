@@ -1,7 +1,9 @@
 """Portrait assets and assertion-backed geometry leaves for local delivery."""
 from __future__ import annotations
 
+import re
 import zlib
+from pathlib import Path
 
 from PIL import Image
 
@@ -11,8 +13,11 @@ import wf_mod_tool as core
 import wf_ui_derive_gate as gate
 from wf.chars.support import images
 
-from .deliver_media import MediaResult, draft_file, encode_png, png, read_root, require_raw, tree
+from .clone_assets import portrait_texture_sizes
+from .deliver_media import MediaResult, draft_file, encode_png, encode_tree, png, read_root, require_raw, tree
 from .drafts import DraftError, sha256
+from .icon_alpha import inspect_icons
+from .portrait import CANVAS, CUTIN, CUTIN_ATF, FULL_SHOT, PortraitService, png_bytes, table_rows
 
 TABLES = {
     "character_image": "master/generated/character_image.orderedmap",
@@ -21,6 +26,7 @@ TABLES = {
 }
 SHEET = "ui/illustration_setting_sprite_sheet.png"
 ATLAS = "ui/illustration_setting_sprite_sheet.atlas.amf3.deflate"
+FORMS = ("0", "1")
 
 
 def geometry_key(table: str, cid: str, code: str, form: str) -> tuple[str, ...]:
@@ -109,6 +115,159 @@ def _draw_form(sheet, atlas, form, master):
         touched += 1
     if not touched:
         raise DraftError(f"问题：立绘切换 atlas 缺少 _{form} 格子")
+
+
+def validate_unity_portrait_textures(code: str, members: dict[tuple[str, str], bytes]) -> None:
+    """Check the required texture paths and payloads, including Unity's preferred cut-in ATF."""
+    expected = portrait_texture_sizes(code)
+    missing = sorted(expected.keys() - members.keys())
+    if missing:
+        raise DraftError("缺少 Unity 立绘纹理：" + ", ".join(f"{root}/{path}" for root, path in missing))
+    for (root, logical), dimensions in expected.items():
+        try:
+            raw = members[root, logical]
+            if root == "android":
+                decoded = wf_atf.inflate(raw)
+                if len(decoded) < 16 or decoded[7] != 3 or decoded[12] != 0x05:
+                    raise DraftError("Unity cutin 需要 ATF v3 ETC1 RGBA")
+                atf = wf_atf.parse_atf(decoded)
+                size = atf["w"], atf["h"]
+            else:
+                texture = png(raw)
+                size = texture.size
+                if max(size) > 32768 or size[0] * size[1] > 33554432:
+                    raise DraftError(f"PNG 尺寸 {size} 超过 Unity 纹理解码上限")
+                if not texture.getchannel("A").getbbox():
+                    raise DraftError("纹理全透明")
+            if dimensions is not None and size != dimensions:
+                raise DraftError(f"尺寸 {size} 应为 {dimensions}")
+        except (ValueError, OSError, zlib.error) as exc:
+            raise DraftError(f"{root}/{logical}：{exc}") from exc
+
+
+def _new_geometry(source, cid, code, rows_by_form, result):
+    for table, logical in TABLES.items():
+        raw = require_raw(source, "common", logical)
+        ordered = core.read_orderedmap_raw_rows_from_bytes(raw, logical)
+        keys = [geometry_key(table, cid, code, form) for form in FORMS]
+        values = [rows_by_form[form][table] for form in FORMS]
+        if table == "trimmed_image":
+            width, height = gate.OFFICIAL_ICON_SIZES["skill_cutin"]
+            keys.extend((f"character/{code}/" + CUTIN.format(form=form).removesuffix(".png"),)
+                        for form in FORMS)
+            values.extend(f"0,0,{width},{height}" for _ in FORMS)
+        for key in keys:
+            if key[0] in ordered.keys:
+                raise DraftError(f"定位键已占用：{logical}/{'/'.join(key)}")
+        if table == "trimmed_image":
+            ordered.keys.extend(key[0] for key in keys)
+            ordered.rows.extend(zlib.compress(value.encode("utf-8")) for value in values)
+        else:
+            nested = core.OrderedMap(logical, list(FORMS),
+                                     [value.encode("utf-8") for value in values], Path(logical))
+            ordered.keys.append(cid)
+            ordered.rows.append(core.build_orderedmap(nested))
+        result.members["common", logical] = core.build_orderedmap_raw_rows(ordered)
+        result.assertions.extend(
+            {"kind": "portrait_geometry", "logical": logical, "key": list(key),
+             "old": None, "value": value, "before_sha256": sha256(raw)}
+            for key, value in zip(keys, values)
+        )
+
+
+def _new_illustration_sheet(source, layout_code, prefix, masters):
+    donor_prefix = f"character/{layout_code}/"
+    atlas_path = donor_prefix + ATLAS
+    sheet_path = donor_prefix + SHEET
+    sheet_raw = read_root(source, "medium", sheet_path)
+    if sheet_raw is None:
+        sheet_raw = read_root(source, "common", sheet_path)
+    if sheet_raw is None:
+        raise DraftError(f"基线缺少布局纹理：{sheet_path}（medium/common）")
+    try:
+        sheet = Image.new("RGBA", png(sheet_raw).size)
+    except DraftError as exc:
+        raise DraftError(f"{sheet_path}：{exc}") from exc
+    try:
+        donor_atlas = tree(require_raw(source, "common", atlas_path))
+        atlas = []
+        for form in FORMS:
+            name = f"ui/full_shot_illustration_setting_{form}"
+            matches = [entry for entry in donor_atlas if entry.get("n") == donor_prefix + name]
+            if len(matches) != 1:
+                raise DraftError(f"需要唯一图集条目：{donor_prefix}{name}")
+            entry = {**matches[0], "n": prefix + name}
+            if any(type(entry[key]) is not int for key in ("x", "y", "w", "h")):
+                raise DraftError(f"{entry['n']} 图集坐标须为整数")
+            _draw_form(sheet, [entry], form, masters[form])
+            atlas.append(entry)
+    except (ValueError, TypeError, AttributeError, KeyError, zlib.error) as exc:
+        raise DraftError(f"{atlas_path}：{exc}") from exc
+    first, second = atlas
+    if all(max(first[axis], second[axis]) < min(first[axis] + first[size], second[axis] + second[size])
+           for axis, size in (("x", "w"), ("y", "h"))):
+        raise DraftError(f"{atlas_path}：_0/_1 图集区域重叠")
+    return encode_png(sheet), encode_tree(atlas)
+
+
+def compile_new_portraits(service: PortraitService, *, cid: str, code: str, templates: dict,
+                          masks: dict, layout_code: str) -> MediaResult:
+    """Compile new, C01-owned paths from two uploads and a read-only atlas layout."""
+    if not re.fullmatch(r"[0-9]{1,9}", cid):
+        raise DraftError(f"角色 ID 无效：{cid}")
+    for value in (code, layout_code):
+        if not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", value):
+            raise DraftError(f"角色 code 无效：{value}")
+    source = service.source
+    prefix = f"character/{code}/"
+    paths = {*portrait_texture_sizes(code), ("common", prefix + ATLAS)}
+    for _, logical in sorted(paths):
+        for root in ("common", "medium", "android"):
+            if read_root(source, root, logical) is not None:
+                raise DraftError(f"立绘路径已占用：{root}/{logical}")
+    for slot in sorted(gate.SHAPE_SLOTS):
+        if slot not in masks or masks[slot].shape != gate.OFFICIAL_ICON_SIZES[slot][::-1]:
+            raise DraftError(f"立绘形状蒙版缺失或尺寸错误：{slot}")
+
+    result = MediaResult()
+    masters, rows = {}, {}
+    for form in FORMS:
+        master = service.uploaded_master(cid, form)
+        if form not in templates:
+            raise DraftError(f"缺少立绘裁剪模板：_{form}")
+        template = templates[form]
+        try:
+            x, y = template["face"]
+            if not (0 <= x < master.width and 0 <= y < master.height):
+                raise DraftError("脸锚在立绘之外")
+            if max(master.size) > CANVAS:
+                raise DraftError(f"立绘超过虚拟画布 {CANVAS}×{CANVAS}")
+            rows[form] = table_rows(master.size, template["face"])
+        except (ValueError, KeyError, TypeError) as exc:
+            raise DraftError(f"立绘 _{form}：{exc}") from exc
+        masters[form] = master
+    _new_geometry(source, cid, code, rows, result)
+    sheet, atlas = _new_illustration_sheet(source, layout_code, prefix, masters)
+    result.members["medium", prefix + SHEET] = sheet
+    result.members["common", prefix + ATLAS] = atlas
+    for form, master in masters.items():
+        template = templates[form]
+        try:
+            icons = service.render(master, template, masks, role=f"studio:{cid}")
+            result.checks.extend(inspect_icons(master, template, icons, masks, form=form))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise DraftError(f"立绘 _{form} 裁剪：{exc}") from exc
+        result.members["medium", prefix + FULL_SHOT.format(form=form)] = encode_png(master)
+        for slot, icon in icons.items():
+            result.members["medium", f"{prefix}ui/{slot}_{form}.png"] = encode_png(icon)
+        atf_logical = prefix + CUTIN_ATF.format(form=form)
+        try:
+            result.members["android", atf_logical] = wf_atf.deflate(
+                wf_atf.build_cutin_atf(png_bytes(icons["skill_cutin"])))
+        except (ValueError, KeyError) as exc:
+            raise DraftError(f"android/{atf_logical}：{exc}") from exc
+    validate_unity_portrait_textures(code, result.members)
+    return result
 
 
 def compile_portraits(source, store, changeset: dict) -> MediaResult:
