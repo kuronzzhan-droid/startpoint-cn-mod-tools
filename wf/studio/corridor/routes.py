@@ -9,6 +9,7 @@ from . import catalog, commands as cmds, diff as differ, effects as fx, encounte
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
 from .runner.inputs import InputError
 from .source_map import RuleSourceError, capability_gaps, check_workspace_target, field_matrix, load_rule_target
+from .difficulty_projection import difficulty_projection
 from .store import ConflictError, CorridorStore, StoreError
 from .trial import Trial
 from .validate import validate
@@ -415,6 +416,13 @@ class CorridorService:
         ws = self.workspace()
         data = ws["data"]
         view = enc.acts_view(data["rules"], data["encounter_pool"])
+        if data.get("sr005") is not None:
+            try:
+                view["theme_matrix"] = enc.theme_encounters(data["sr005"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                view["theme_matrix"] = {
+                    "themes": [], "issues": [{"code": "INVALID_SR005_INPUT", "pointer": "/data/sr005"}],
+                }
         rank = {q: i + 1 for i, q in enumerate(view["ranked"])}
         acts_of = {}
         for a in view["acts"]:
@@ -458,8 +466,12 @@ class CorridorService:
 
     def rules(self, query):
         ws = self.workspace()
-        return {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
-                "rules": ws["data"]["rules"]}
+        result = {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
+                  "rules": ws["data"]["rules"]}
+        if "effective_inputs" in ws["data"]:
+            target = load_rule_target(self._rule_target) if self._rule_target else None
+            result["difficulty"] = difficulty_projection(ws, target)
+        return result
 
     def get_validation(self, query):
         return self.validation(self.workspace())
@@ -632,7 +644,11 @@ class CorridorService:
                     isinstance(cmd, dict) and shop_rules.applies(cmd) for cmd in commands
                 )
                 pool_target = self._pool_target() if has_pool_edits else self._shop_target() if has_shop_edits else None
-                new, results = cmds.apply(ws, commands, self.master(), pool_target=pool_target)
+                edits_difficulty = isinstance(commands, list) and any(
+                    isinstance(cmd, dict) and cmd.get("op") == "difficulty.set" for cmd in commands
+                )
+                target = load_rule_target(self._rule_target) if edits_difficulty and self._rule_target else None
+                new, results = cmds.apply(ws, commands, self.master(), pool_target=pool_target, difficulty_target=target)
             except (cmds.CommandError, RuleSourceError, InputError) as exc:
                 raise StoreError(str(exc)) from None
             out = self._commit(new, expected, "commands", {"message": body.get("message"),

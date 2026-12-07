@@ -3,6 +3,32 @@ import { get, post } from "./api";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+export interface DifficultyField {
+  id: string;
+  pointer: string;
+  file: string | null;
+  group: string;
+  label: string;
+  kind: "number" | "decimal" | "wide_integer";
+  value: number | string;
+  status: "verified" | "candidate" | "unavailable";
+  reason: string;
+}
+
+export interface DifficultyView {
+  profile: string | null;
+  fields: DifficultyField[];
+  a10_reference: { source_quest_id: number | string; target_hp: number | string; target_atk: number | string }[] | null;
+  a10_hp_anchors: string[] | null;
+  endless: {
+    theme_pool: { solo: { id: string; name: string | null }[] } | null;
+    elite_affixes: { id: string; weight_bps: number }[] | null;
+    cycle_affixes: { id: string; weight_bps: number }[] | null;
+    floors_per_map: number;
+    maps_per_cycle: number;
+  };
+}
+
 export interface Finding {
   code: string; severity: "block" | "warning"; pointer: string; entity_type: string | null;
   entity_id: string | null; message: string; related_ids: string[]; suggested_fix: string | null;
@@ -82,7 +108,23 @@ export interface EncounterEntry {
 }
 export interface ActView { act: number; ranks: [number, number]; quests: string[]; size: number; boss: string | null;
   boss_by_element: Record<string, string | null>; excluded_by_element: Record<string, string[]> }
+export interface ThemeHost {
+  quest_id: number | string; source_quest_id: number | string; element: number;
+  name: string | null; source_ref: string | null; native_background: string | null; native_manifest_hash: string | null;
+  binding_resolved: boolean; resources_verified: boolean | null; coop_certified: boolean | null; pointer: string;
+}
+export interface EncounterTheme {
+  theme_id: string; name: string | null; name_key: string | null; act_slots: number[];
+  solo: boolean; coop: boolean; coop_declared: boolean; endless: boolean;
+  resources_verified: boolean | null; coop_reason: string | null;
+  map_bg: string[]; landmark_atlas: string | null; landmark_prefix: string | null; map_assets_verified: boolean | null;
+  hosts: Record<string, ThemeHost[]>;
+}
+export interface EncounterThemeMatrix {
+  themes: EncounterTheme[]; issues: { code: string; pointer: string }[];
+}
 export interface EncounterPage { revision: number; host: EncounterEntry[]; acts: ActView[]; problems: { act: number; message: string }[];
+  theme_matrix?: EncounterThemeMatrix;
   excluded_rounds: number[]; boss_rounds: number[]; boss_elements: Record<string, Json>; threshold: number }
 export interface RuleField { path: string; label: string; type: string; group: string; value: Json; present: boolean;
   min?: number; max?: number; options?: string[]; labels?: string[]; hint?: string; optional?: boolean }
@@ -162,7 +204,8 @@ export const corridor = {
   }>("/api/corridor/events"),
   encounters: () => get<EncounterPage>("/api/corridor/encounters"),
   locales: (q: string) => get<{ revision: number; count: number; items: LocaleRow[]; totals: Record<string, number> }>("/api/corridor/locales?" + q),
-  rules: () => get<{ revision: number; fields: RuleField[]; groups: Record<string, string>; rules: Json }>("/api/corridor/rules"),
+  rules: () => get<{ revision: number; fields: RuleField[]; groups: Record<string, string>; rules: Json;
+    difficulty?: DifficultyView }>("/api/corridor/rules"),
   validation: () => get<Validation>("/api/corridor/validation"),
   diff: (against: string) => get<DiffResult>("/api/corridor/diff?against=" + encodeURIComponent(against)),
   releases: () => get<{ releases: ReleaseSummary[] }>("/api/corridor/releases"),

@@ -46,7 +46,9 @@
   function bodyFor(step, seed, now) {
     const body = step.body ?? {};
     switch (step.op) {
-      case 'gate_simulate_seed': return {...body, seed, fixed_now: now};
+      case 'gate_simulate_seed':
+      case 'difficulty_curve':
+      case 'difficulty_checkpoint': return {...body, seed, fixed_now: now};
       case 'start': return {...body, seed, started_at: now};
       case 'room_gate': return {...body, seed, fixed_now: now, raw: false};
       case 'room_trace':
@@ -58,6 +60,7 @@
   global.__wf_dispatch = function (op, raw) {
     if (op !== 'oracle_run') return dispatch(op, raw);
     const {lane, flag_keys: flagKeys, expected, case: script} = JSON.parse(raw);
+    raw = '';
     const RealDate = global.Date;
     const now = script.now_ms;
     global.Date = class FixedDate extends RealDate {
@@ -81,7 +84,9 @@
         try {
           const body = bodyFor(step, script.seed, now);
           const shopWalk = script.shop_trace && ['shop_walk', 'room_shop_walk'].includes(step.op);
-          value = shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
+          const difficulty = global.__wf_difficulty;
+          value = difficulty && Object.hasOwn(difficulty, step.op) ? difficulty[step.op](body) :
+            shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
             : poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
             : JSON.parse(dispatch(step.op, JSON.stringify(body)));
         } catch (error) {

@@ -47,6 +47,7 @@ function run(request) {
   const evaluate = (source, filename, timeout = 30000) =>
     vm.runInContext(source, context, {filename, timeout});
   evaluate(gunzipSync(Buffer.from(request.source, 'base64')).toString('utf8'), 'corridor-runtime.js');
+  evaluate(readFileSync(join(__dirname, '..', 'difficulty.js'), 'utf8'), 'oracle-difficulty.js');
   if (request.case.pool_trace) {
     evaluate(readFileSync(join(__dirname, '..', 'pool_trace.js'), 'utf8'), 'pool-trace.js');
   }

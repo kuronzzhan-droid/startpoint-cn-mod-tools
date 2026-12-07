@@ -9,6 +9,7 @@ import copy
 
 from . import event_content, event_legacy, jsonio, rulesfields, shop_rules, sr006
 from .locales_projection import reorder_legacy_options
+from .difficulty_projection import set_difficulty_field
 from .effects import BUILTIN_RELIC_ALIASES, COMBAT_UNITS, EVENT_EFFECT_TYPES, RARITIES, RELIC_KINDS, templates
 from .workspace import (event_keys, new_option_id, next_id, option_key, relic_keys, remove_locale_keys,
                         replace_option_keys, set_locale)
@@ -198,10 +199,11 @@ def requires_of(raw):
 
 # ---------------------------------------------------------------- context
 class Batch:
-    def __init__(self, workspace: dict, master, pool_target=None):
+    def __init__(self, workspace: dict, master, pool_target=None, difficulty_target=None):
         self.ws = copy.deepcopy(workspace)
         self.master = master
         self.pool_target = pool_target
+        self.difficulty_target = difficulty_target
         self.results: list[dict] = []
         self.next_revision = workspace["revision"] + 1
 
@@ -239,6 +241,13 @@ class Batch:
 
 
 # ---------------------------------------------------------------- handlers
+def cmd_difficulty_set(b: Batch, cmd):
+    try:
+        return set_difficulty_field(b.ws, cmd, b.difficulty_target)
+    except ValueError as exc:
+        raise CommandError(str(exc)) from None
+
+
 def cmd_rules_set(b: Batch, cmd):
     if b.ws["source"].get("rule_target") and shop_rules.applies(cmd):
         return cmd_shop_set(b, {**cmd, "role": "rules"})
@@ -846,6 +855,7 @@ HANDLERS = {
     "sr006.update": cmd_sr006,
     "sr006.capacity": cmd_sr006,
     "rules.set": cmd_rules_set,
+    "difficulty.set": cmd_difficulty_set,
     "character.set": cmd_character_set,
     "weapon.set": cmd_weapon_set,
     "soul.set": cmd_soul_set,
@@ -872,12 +882,12 @@ HANDLERS = {
 }
 
 
-def apply(workspace: dict, commands: list, master, *, pool_target=None) -> tuple[dict, list[dict]]:
+def apply(workspace: dict, commands: list, master, *, pool_target=None, difficulty_target=None) -> tuple[dict, list[dict]]:
     if not isinstance(commands, list) or not commands:
         raise CommandError("commands 必须是非空列表")
     if len(commands) > 500:
         raise CommandError("一次最多 500 条命令")
-    batch = Batch(workspace, master, pool_target)
+    batch = Batch(workspace, master, pool_target, difficulty_target)
     legacy_events = {}
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, dict) or cmd.get("op") not in HANDLERS:
