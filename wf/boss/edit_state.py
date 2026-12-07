@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 
 import wf_quest_lib as codec
+import wf_mod_tool
 from wf.text.edit import _encode
 from wf.deliver.json_merge import _json_spans
 
@@ -66,6 +67,15 @@ def parse_readonly_node(raw):
         while len(_NODE_CACHE) > 128:
             _NODE_CACHE.popitem(last=False)
     return parsed
+
+
+def parse_native_node(raw, logical):
+    """The legacy codec does not recognize zero-key maps inside native tables."""
+    try:
+        return parse_readonly_node(raw)
+    except ValueError:
+        node = wf_mod_tool.read_orderedmap_raw_rows_from_bytes(raw, logical)
+        return freeze_tree({key: parse_native_node(child, logical) for key, child in zip(node.keys, node.rows)})
 
 
 def digest(raw):

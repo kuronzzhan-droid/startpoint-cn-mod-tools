@@ -6,16 +6,16 @@ from dataclasses import dataclass
 import json
 from typing import Callable
 
-import wf_mod_tool
 import wf_quest_lib as codec
 from wf.deliver.changeset import relative_path
 from wf.text.edit import _encode
 
 from . import schema as s
 from .behavior_identity import STATES, WATCH
-from .edit_state import BossEditState, digest, freeze_tree, leaf, parse_readonly_node, put
+from .edit_state import BossEditState, digest, freeze_tree, leaf, parse_native_node, put
 from .identity import safe_id
 from .scene_types import AQ
+from .stage_numbering import LIMITS, next_id, numeric_keys, start_segment
 from .template import REWARD_FILES
 
 ENCOUNTER_TABLES = {"fieldData": s.FIELD_DATA, "field": s.FIELD, "zone": s.ZONE}
@@ -27,10 +27,10 @@ QUEST_MIRRORS = tuple(f"assets/{name}.json" for name in (
 ))
 
 
-def allocation(quest):
+def allocation(quest, reward=None):
     stem = f"studio_stage_{quest}"
     return {"quest": quest, "fieldData": f"{stem}_field_data", "field": f"{stem}_field",
-            "zone": f"{stem}_zone", "boss": f"{stem}_boss", "reward": quest,
+            "zone": f"{stem}_zone", "boss": f"{stem}_boss", "reward": reward or quest,
             "terrain": f"battle/terrain/studio/stage_{quest}.amf3.deflate",
             "resourceNamespace": f"studio/stage_{quest}/"}
 
@@ -43,15 +43,6 @@ def stage_base(source):
     return base
 
 
-def _parse_table(raw, logical):
-    try:
-        return parse_readonly_node(raw)
-    except ValueError:
-        # The legacy decoder rejects zero-key maps, including nested empty wave groups.
-        node = wf_mod_tool.read_orderedmap_raw_rows_from_bytes(raw, logical)
-        return freeze_tree({key: _parse_table(child, logical) for key, child in zip(node.keys, node.rows)})
-
-
 class StageState(BossEditState):
     def raw(self, logical):
         raw = super().raw(logical)
@@ -62,7 +53,7 @@ class StageState(BossEditState):
     def readonly_table(self, logical):
         if logical not in self.trees:
             raw = self.raw(logical)
-            tree = {} if raw is None else _parse_table(raw, logical)
+            tree = {} if raw is None else parse_native_node(raw, logical)
             if not isinstance(tree, dict):
                 raise ValueError(f"expected an orderedmap: {logical}")
             self.trees[logical] = freeze_tree(tree)
@@ -76,9 +67,9 @@ class StageState(BossEditState):
             else:
                 put(after, edit.path, edit.after)
         raw = self.original[logical]
-        before = {} if raw is None else _parse_table(raw, logical)
+        before = {} if raw is None else parse_native_node(raw, logical)
         encoded = codec.build_node(after) if raw is None else _encode(raw, before, after)
-        if _parse_table(encoded, logical) != after:
+        if parse_native_node(encoded, logical) != after:
             raise ValueError(f"stage table roundtrip mismatch: {logical}")
         if encoded == raw or (raw is None and not after):
             self.client.pop(logical, None)
@@ -89,42 +80,50 @@ class StageState(BossEditState):
                             for edit in edits)
 
 
-def allocate_stage(state, requested, reservations):
+def allocate_stage(state, requested, reservations, *, reward=None, segments=None, creating=False):
     if requested is not None:
         safe_id(f"stage:{requested}")
-    quests = set(reservations["quests"])
-    rewards = set(reservations["rewards"])
+    if reward is not None and (not numeric_keys([reward]) or not 1 <= int(reward) <= LIMITS["reward"]):
+        raise ValueError("invalid stage reward ID")
+
+    def tables(logical):
+        raw = state.readonly_table(logical)
+        reader = getattr(state.base, "tables", None)
+        effective = reader.read(logical) if reader is not None and (creating or reward is not None) else None
+        return (raw, effective.rows) if effective is not None else (raw,)
+
+    quests, rewards = set(), set()
     for kind, path in {**s.QUEST_TABLES, "advent": AQ}.items():
-        for key, text in s.iter_leaves(state.readonly_table(path)):
-            if kind == "practice":
-                quests.add(key[-1])
-            else:
-                quests.update(s.cell(row, 0) for row in s.parse_rows(text))
+        for tree in tables(path):
+            for key, text in s.iter_leaves(tree):
+                if kind == "practice":
+                    quests.add(key[-1])
+                else:
+                    quests.update(s.cell(row, 0) for row in s.parse_rows(text))
     for path in QUEST_MIRRORS:
         quests.update(state.server(path, required=False))
     for path in REWARD_FILES:
         rewards.update(state.server(path, required=False))
     for path in (s.SCORE_REWARD, s.RARE_SCORE_REWARD):
-        rewards.update(state.readonly_table(path))
+        for tree in tables(path):
+            rewards.update(tree)
 
-    encounter = {kind: state.readonly_table(path) for kind, path in ENCOUNTER_TABLES.items()}
+    encounter = {kind: set().union(*tables(path)) for kind, path in ENCOUNTER_TABLES.items()}
     bosses = set()
     for path in BOSS_TABLES:
-        table = state.readonly_table(path)
-        if path == WATCH:
-            for kind in table.values():
-                if isinstance(kind, dict):
-                    bosses.update(kind)
-        else:
-            bosses.update(table)
+        for table in tables(path):
+            if path == WATCH:
+                for kind in table.values():
+                    if isinstance(kind, dict):
+                        bosses.update(kind)
+            else:
+                bosses.update(table)
 
-    candidates = (requested,) if requested is not None else map(str, range(1, 1_000_000_000))
-    for quest in candidates:
-        ids = allocation(quest)
+    def collisions(ids):
         occupied = [kind for kind, table in encounter.items() if ids[kind] in table]
-        if quest in quests:
+        if ids["quest"] in quests or ids["quest"] in reservations["quests"]:
             occupied.append("quest")
-        if ids["reward"] in rewards:
+        if ids["reward"] in rewards or ids["reward"] in reservations["rewards"]:
             occupied.append("reward")
         if ids["boss"] in bosses:
             occupied.append("boss")
@@ -132,13 +131,34 @@ def allocate_stage(state, requested, reservations):
         # Skipped occupied resource paths do not become dependencies of replay.
         if not occupied and state.raw(ids["terrain"]) is not None:
             occupied.append("terrain")
-            if requested is None:
-                state.original.pop(ids["terrain"], None)
-        if not occupied:
-            return ids
-        if requested is not None:
-            raise ValueError(f"stage ID collision {quest}: {', '.join(occupied)}")
-    raise ValueError("no free stage ID")
+        return occupied
+
+    if not creating:
+        ids = allocation(requested, reward)
+        if occupied := collisions(ids):
+            raise ValueError(f"stage ID collision {requested}: {', '.join(occupied)}")
+        return ids, None
+
+    base_ids = {"quest": numeric_keys(quests), "reward": numeric_keys(rewards)}
+    reserved_ids = {kind: numeric_keys(reservations[kind + "s"]) for kind in LIMITS}
+    if segments is None:
+        segments = {kind: start_segment(base_ids[kind], limit, reserved_ids[kind])
+                    for kind, limit in LIMITS.items()}
+    segments = {kind: segment.copy() for kind, segment in segments.items()}
+    used = {kind: sorted(base_ids[kind] | reserved_ids[kind]) for kind in LIMITS}
+    reward = str(next_id(segments["reward"], used["reward"]))
+    if requested is not None and (occupied := collisions(allocation(requested, reward))):
+        raise ValueError(f"stage ID collision {requested}: {', '.join(occupied)}")
+    while True:
+        quest = str(next_id(segments["quest"], used["quest"]))
+        if requested is not None and requested != quest:
+            raise ValueError(f"stage allocation must use the next available quest ID: {quest}")
+        ids = allocation(quest, reward)
+        segments["quest"]["next"] = int(quest) + 1
+        if not collisions(ids):
+            segments["reward"]["next"] = int(reward) + 1
+            return ids, segments
+        state.original.pop(ids["terrain"], None)
 
 
 @dataclass(frozen=True)

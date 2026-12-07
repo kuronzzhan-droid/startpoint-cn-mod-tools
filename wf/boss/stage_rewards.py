@@ -43,7 +43,7 @@ def _row(text, columns):
     return parsed[0]
 
 
-def _item(inputs, kind, identity):
+def require_reward_item(inputs, kind, identity):
     client, server = ITEM_ROSTERS[kind]
     registry = inputs.server(server)
     server_key = str(identity) if isinstance(registry, dict) else identity
@@ -57,7 +57,7 @@ def _item(inputs, kind, identity):
 def _grant(inputs, entry, kind, element, item_ids):
     identity = entry.get("id")
     if kind in ITEM_ROSTERS:
-        _item(inputs, kind, identity)
+        require_reward_item(inputs, kind, identity)
         if kind == 0:
             item_ids.add(identity)
     elif kind in (6, 7):
@@ -69,7 +69,7 @@ def _grant(inputs, entry, kind, element, item_ids):
             item = int(mapping[grade][str(identity)][str(enemy_element)][0][0])
         except (KeyError, TypeError, IndexError, ValueError):
             raise ValueError(f"奖励缺少元素掉落映射：type={kind}, id={identity}") from None
-        _item(inputs, 0, item)
+        require_reward_item(inputs, 0, item)
         item_ids.add(item)
     elif kind not in (3, 4, 5):
         raise ValueError(f"服务端未实现奖励类型 {kind}")

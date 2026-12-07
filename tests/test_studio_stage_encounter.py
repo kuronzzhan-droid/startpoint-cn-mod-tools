@@ -249,7 +249,7 @@ def test_s03_kit_can_be_prepared_after_encounter_and_follows_wave_mapping(base):
 def test_http_save_read_replay_and_failed_linked_position_delete(app, base):
     base.version = EffectiveBase.version
     app.source.stage_base = base
-    created = send(app, "POST", "/drafts", {**CREATE, "questId": IDS["quest"]})
+    created = send(app, "POST", "/drafts", CREATE)
     quest = quote(created["questId"], safe="")
     url = "/drafts/" + quest
     send(app, "POST", url, {"operation": "stage_encounter", "expectedRevision": 1, "spec": INITIAL})
