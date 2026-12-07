@@ -18,6 +18,19 @@ const devrunApi = await loadTs("../src/devrunApi.ts", [
   [/import \{ get \} from "\.\/requests";/, "const get = async (url) => (await fetch(url)).json();"],
 ]);
 
+test("DevRun normalizes the page revision and shares the same quest, party and options with Player", () => {
+  assert.equal(devrunApi.draftRequestRevision("3-2026-12-08T10:30:00"), 3);
+  assert.equal(devrunApi.draftRequestRevision("base"), undefined);
+  const quest = { quest_category: 15, quest_id: 1 };
+  const party = { characters: [{ id: 199053, mana_node_ids: [398106213] }] };
+  const settings = { auto: false, time_limit_sec: 45 };
+  const simulation = devrunApi.devBattleSpec(quest, party, settings);
+  const { seed, ...player } = devrunApi.devBattleSpec(quest, party, settings, { seed: "fixed" });
+  assert.equal(seed, "fixed");
+  assert.deepEqual(player, simulation);
+  assert.deepEqual(simulation, { ...quest, party, ...settings, skill_demo: false });
+});
+
 test("parseIssueRowKey handles bracket row index, skill slash tier, and plain keys", () => {
   assert.deepEqual(devrunApi.parseIssueRowKey("1110031[0]"), { key: "1110031", rowIndex: 0, level: null });
   assert.deepEqual(devrunApi.parseIssueRowKey("111003/2"), { key: "111003", rowIndex: 0, level: "2" });

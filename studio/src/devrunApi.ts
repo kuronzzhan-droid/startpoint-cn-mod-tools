@@ -66,6 +66,23 @@ export interface DevBattleSpec {
   result_path?: string;
 }
 
+export type DevBattleSettings = Required<Pick<DevBattleSpec, "auto" | "time_limit_sec">>;
+
+export interface DevRunCandidateRef {
+  revision?: number | null;
+  draftHash?: string;
+}
+
+interface DevRunSubject extends DevRunCandidateRef {
+  kind: DevRunKind;
+  id: string;
+}
+
+export type TrialBaseline =
+  | { kind: "absent"; characterId: string }
+  | { kind: "draft"; characterId: string; revision: number; draftHash: string }
+  | { kind: "reference"; characterId: string };
+
 export interface DevRunQuestOption {
   quest_category: number;
   quest_id: number;
@@ -74,7 +91,7 @@ export interface DevRunQuestOption {
   selector?: string;
 }
 
-export interface DevRunPresets {
+export interface DevRunPresets extends DevRunCandidateRef {
   element: string;
   defaultQuest: DevRunQuestOption;
   defaultParty: DevBattlePartySpec;
@@ -97,7 +114,7 @@ export interface ValidationTiming {
   cache_hit?: boolean;
 }
 
-export interface ValidationReport {
+export interface ValidationReport extends DevRunCandidateRef {
   ok: boolean;
   summary: {
     tables_checked: number;
@@ -113,17 +130,15 @@ export interface ValidationReport {
   issues: ValidationIssue[];
   timing?: ValidationTiming;
   cached?: boolean;
-  draftHash?: string;
   draftName?: string;
   devDataDir?: string;
   files?: string[];
-  revision?: number | null;
 }
 
 export type ExportDestination = "overlay" | "full" | "server";
 export type ExportFlag = "certificate" | "battle";
 
-export interface DevRunExport {
+export interface DevRunExport extends DevRunCandidateRef {
   exportId: string;
   output: string;
   files: {
@@ -213,7 +228,7 @@ export interface SimulationComparison {
   deathCountMeanDelta: number | null;
 }
 
-export interface SimulationReport {
+export interface SimulationReport extends DevRunCandidateRef {
   ok: boolean;
   questCategory: number;
   questId: number;
@@ -223,10 +238,11 @@ export interface SimulationReport {
   summary: SimulationSummary;
   baseline_runs?: SeedRunResult[] | null;
   baseline_summary?: SimulationSummary | null;
+  baseline?: TrialBaseline;
+  baselineError?: string;
   comparison?: SimulationComparison | null;
   timing?: ValidationTiming;
   cached?: boolean;
-  draftHash?: string;
   draftName?: string;
   devDataDir?: string;
   spec?: DevBattleSpec;
@@ -247,7 +263,7 @@ export interface BattleResultPayload {
   exception?: string | null;
 }
 
-export interface BattleJob {
+export interface BattleJob extends DevRunCandidateRef {
   id: string;
   kind: DevRunKind;
   subjectId: string;
@@ -304,31 +320,32 @@ async function postDevRun<T>(url: string, body: unknown, signal?: AbortSignal): 
 
 export const devrunApi = {
   status: (signal?: AbortSignal) => get<DevRunStatus>("/api/devrun/status", signal),
-  presets: (params: { characterId?: string; element?: string }, signal?: AbortSignal) => {
+  presets: (params: { characterId?: string; element?: string; revision?: number }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params.characterId) qs.set("characterId", params.characterId);
     if (params.element) qs.set("element", params.element);
+    if (params.revision !== undefined) qs.set("revision", String(params.revision));
     const suffix = qs.toString() ? "?" + qs.toString() : "";
     return get<DevRunPresets>("/api/devrun/presets" + suffix, signal);
   },
   lastSimulate: (kind: DevRunKind, id: string, signal?: AbortSignal) =>
     get<{ last: LastSimulateEntry | null }>(`/api/devrun/last-simulate?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, signal),
-  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
+  validate: (body: DevRunSubject & { allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
     postDevRun<ValidationReport>("/api/devrun/validate", body, signal),
-  exportDraft: (body: { kind: DevRunKind; id: string; revision?: number | null }, signal?: AbortSignal) =>
+  exportDraft: (body: DevRunSubject, signal?: AbortSignal) =>
     postDevRun<DevRunExport>("/api/devrun/export", body, signal),
   openExport: (exportId: string, signal?: AbortSignal) =>
     postDevRun<{ ok: boolean }>("/api/devrun/export/open", { exportId }, signal),
-  simulate: (body: {
-    kind: DevRunKind;
-    id: string;
+  simulate: (body: DevRunSubject & {
     spec: DevBattleSpec;
     seeds: number;
     seedList?: string[];
     baselineDir?: string;
+    baselineDraftHash?: string;
+    baselineCharacterId?: string;
     requestId?: string;
   }, signal?: AbortSignal) => postDevRun<SimulationReport>("/api/devrun/simulate", body, signal),
-  battle: (body: { kind: DevRunKind; id: string; spec: DevBattleSpec }) =>
+  battle: (body: DevRunSubject & { spec: DevBattleSpec }) =>
     postDevRun<BattleJob>("/api/devrun/battle", body),
   job: (id: string, signal?: AbortSignal) => get<BattleJob>(`/api/devrun/jobs/${encodeURIComponent(id)}`, signal),
   cancel: (id: string) => postDevRun<{ ok: boolean; id: string; status: string }>(`/api/devrun/jobs/${encodeURIComponent(id)}/cancel`, {}),
@@ -336,6 +353,24 @@ export const devrunApi = {
 
 // ---------------------------------------------------------------------------
 // Pure helpers (unit-tested in studio/tests/devrun.test.mjs)
+
+export function draftRequestRevision(key: string): number | undefined {
+  const value = /^([0-9]+)(?:-|$)/.exec(key);
+  if (!value) return undefined;
+  const revision = Number(value[1]);
+  return Number.isSafeInteger(revision) ? revision : undefined;
+}
+
+export function devBattleSpec(
+  quest: DevRunQuestOption, party: DevBattlePartySpec, settings: DevBattleSettings,
+  options: Pick<DevBattleSpec, "seed" | "skill_demo"> = {},
+): DevBattleSpec {
+  return {
+    quest_category: quest.quest_category, quest_id: quest.quest_id, party,
+    auto: settings.auto, time_limit_sec: Math.min(600, Math.max(10, settings.time_limit_sec || 180)),
+    skill_demo: false, ...options,
+  };
+}
 
 export const DEFAULT_PRACTICE_QUEST: DevRunQuestOption = {
   quest_category: 15,
