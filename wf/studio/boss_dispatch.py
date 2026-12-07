@@ -39,7 +39,7 @@ def replay_stage(base, quest, requests, *, server_dir, reserved):
 def apply_stage_operation(state, ids, request, checks):
     from .boss import BossRulesRejected
     from .drafts import validate
-    from wf.boss.stage_draft import StageInputs, merge_delta
+    from wf.boss.stage_draft import StageInputs
 
     validate(request, "stageOperationRequest")
     name = STAGE_COMPILERS[request["operation"]]
@@ -76,6 +76,21 @@ def apply_stage_operation(state, ids, request, checks):
         delta = module.compile_stage(inputs, ids.copy(), spec)
     else:
         delta = module.compile_stage(inputs, ids.copy(), spec)
+    _merge_stage_operation(state, ids, delta, checks)
+    if operation == "stage_encounter":
+        from wf.boss import stage_practice
+
+        practice = stage_practice.latest_practice(checks)
+        if practice is not None:
+            updated = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks))
+            delta = stage_practice.compile_stage(updated, ids, practice["spec"])
+            _merge_stage_operation(state, ids, delta, checks)
+
+
+def _merge_stage_operation(state, ids, delta, checks):
+    from .boss import BossRulesRejected
+    from wf.boss.stage_draft import merge_delta
+
     merge_delta(state, ids, delta)
     checks.extend(delta.checks)
     if any(check["blocking"] for check in delta.checks):
