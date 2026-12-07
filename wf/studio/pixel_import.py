@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import binascii
 import io
+import math
 from bisect import bisect_left
 
 from PIL import Image
@@ -27,6 +28,41 @@ from wf_pixelart_vfx import frame_index, restore_frame
 
 from .drafts import DraftError
 from .pixels import FAMILIES, _family
+
+
+def remap_imported_family(raws: list[bytes], source_code: str, target_code: str) -> dict:
+    """Validate and rename an imported four-file family for a newly allocated character code."""
+    from .pixel_workshop import FAMILY_FILES, decode_family, remap_family
+    from .scratch import validate_family
+
+    data = decode_family(raws)
+    prefix = data["frame"]["name"]
+    family = prefix.rsplit("/", 1)[-1]
+    if family not in FAMILY_FILES or prefix != f"character/{source_code}/pixelart/{family}":
+        raise DraftError("frame.name 前缀必须是 character/<code>/pixelart/<族>")
+    for field in ("x", "y", "scale"):
+        value = data["frame"].get(field)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise DraftError(f"{family} frame.{field} 必须是有限数值")
+    if data["frame"]["scale"] <= 0:
+        raise DraftError(f"{family} frame.scale 必须大于 0")
+    if len(data["entries"]) != len(data["atlas"]):
+        raise DraftError(f"{family} atlas 前缀或帧后缀无效，要求 {prefix} 后接帧号")
+    endpoint_names = [data["entries"][key]["n"][len(prefix):] for key in data["keys"]]
+    if not all(name.isascii() for name in endpoint_names) or endpoint_names != sorted(endpoint_names):
+        raise DraftError(f"{family} atlas 帧号须为 ASCII 数字，客户端按名称排序后须按帧号递增")
+    actions = [item.get("name") for item in data["timeline"].get("sequences", []) or []]
+    if any(not isinstance(action, str) or not action for action in actions) or len(set(actions)) != len(actions):
+        raise DraftError(f"{family} timeline 动作名为空、无效或重复")
+    problems = validate_family(family, data)
+    errors = [check["message"] for check in problems if check["level"] == "error"]
+    if errors:
+        raise DraftError("像素整族预检失败：" + "；".join(errors))
+    rebuilt = remap_family(raws, source_code, target_code, {})
+    return {"family": family, "stored": rebuilt["stored"],
+            "sourceCode": source_code, "targetCode": target_code,
+            "endpoints": len(data["keys"]), "actions": sorted(actions), "checks": problems}
+
 
 OFFICIAL_SHEET_MAX_PX = 247 * 738        # fox_oracle，官方最大 sprite_sheet
 OFFICIAL_CHAR_SHARE_MAX = 1.09           # 官方角色 layer0 占用最大 %
