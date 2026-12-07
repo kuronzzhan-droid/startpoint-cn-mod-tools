@@ -1,4 +1,5 @@
 """Use the delivered PC wf_quickjs ABI directly, with a fresh VM per script."""
+from contextlib import contextmanager
 import ctypes as c
 import gzip
 from pathlib import Path
@@ -26,10 +27,13 @@ class QuickJs:
             fn = getattr(self.dll, "wf_qjs_" + name)
             fn.restype, fn.argtypes = restype, argtypes
 
-    def run(self, bundle, case):
+    @contextmanager
+    def session(self, bundle, *, now_ms=None):
+        """Keep a single VM across native calls and release each call's result."""
         source = gzip.decompress(bundle.source_gzip)
         vfs = gzip.decompress(bundle.vfs_gzip)
         driver = DRIVER.read_bytes()
+        difficulty = DRIVER.with_name("difficulty.js").read_bytes()
         handle = self.dll.wf_qjs_create(896 * 1024**2, 30000)
         if not handle:
             raise RuntimeError("QuickJS VM allocation failed")
@@ -38,13 +42,33 @@ class QuickJs:
             if status:
                 raise RuntimeError(f"QuickJS VFS status {status}")
             self._invoke(handle, self.dll.wf_qjs_eval, source, len(source), b"corridor-runtime.js", 30000)
+            self._invoke(handle, self.dll.wf_qjs_eval, difficulty, len(difficulty), b"oracle-difficulty.js", 30000)
             self._invoke(handle, self.dll.wf_qjs_eval, driver, len(driver), b"oracle-dispatch.js", 30000)
-            request = encode(dict(lane=bundle.lane, expected=bundle.identity,
-                                  flag_keys=sorted(bundle.identity["flags"]), case=case))
-            return decode(self._invoke(handle, self.dll.wf_qjs_call_json, b"oracle_run",
-                                       request, len(request), self.timeout_ms))
+            if now_ms is not None:
+                if type(now_ms) is not int:
+                    raise ValueError("The fixed VM clock must be an integer")
+                clock = (
+                    "globalThis.Date = class extends Date {"
+                    f"constructor(...args) {{ super(...(args.length ? args : [{now_ms}])); }}"
+                    f"static now() {{ return {now_ms}; }}"
+                    "};"
+                ).encode("ascii")
+                self._invoke(handle, self.dll.wf_qjs_eval, clock, len(clock), b"oracle-clock.js", 30000)
+
+            def call(op, body):
+                request = encode(body)
+                return self._invoke(handle, self.dll.wf_qjs_call_json, op.encode("ascii"),
+                                    request, len(request), self.timeout_ms)
+
+            yield call
         finally:
             self.dll.wf_qjs_destroy(handle)
+
+    def run(self, bundle, case):
+        request = dict(lane=bundle.lane, expected=bundle.identity,
+                       flag_keys=sorted(bundle.identity["flags"]), case=case)
+        with self.session(bundle) as call:
+            return decode(call("oracle_run", request))
 
     def _invoke(self, handle, function, *args):
         result, length = c.c_void_p(), c.c_int32()

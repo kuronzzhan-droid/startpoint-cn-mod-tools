@@ -6,8 +6,9 @@ import re
 import threading
 
 from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, release, rulesfields
+from .difficulty_projection import difficulty_projection
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
-from .source_map import check_workspace_target, load_rule_target
+from .source_map import RuleSourceError, check_workspace_target, load_rule_target
 from .store import ConflictError, CorridorStore, StoreError
 from .trial import Trial
 from .validate import validate
@@ -340,8 +341,12 @@ class CorridorService:
 
     def rules(self, query):
         ws = self.workspace()
-        return {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
-                "rules": ws["data"]["rules"]}
+        result = {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
+                  "rules": ws["data"]["rules"]}
+        if "effective_inputs" in ws["data"]:
+            target = load_rule_target(self._rule_target) if self._rule_target else None
+            result["difficulty"] = difficulty_projection(ws, target)
+        return result
 
     def get_validation(self, query):
         return self.validation(self.workspace())
@@ -499,8 +504,13 @@ class CorridorService:
             if ws["revision"] != expected:
                 raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}，请求基于 {expected}），请刷新后重做")
             try:
-                new, results = cmds.apply(ws, body.get("commands"), self.master())
-            except cmds.CommandError as exc:
+                commands = body.get("commands")
+                edits_difficulty = isinstance(commands, list) and any(
+                    isinstance(cmd, dict) and cmd.get("op") == "difficulty.set" for cmd in commands
+                )
+                target = load_rule_target(self._rule_target) if edits_difficulty and self._rule_target else None
+                new, results = cmds.apply(ws, commands, self.master(), difficulty_target=target)
+            except (cmds.CommandError, RuleSourceError) as exc:
                 raise StoreError(str(exc)) from None
             out = self._commit(new, expected, "commands", {"message": body.get("message"),
                                                            "ops": [c.get("op") for c in body["commands"]][:50], "results": results[:50]})

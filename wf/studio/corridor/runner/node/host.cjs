@@ -47,6 +47,7 @@ function run(request) {
   const evaluate = (source, filename, timeout = 30000) =>
     vm.runInContext(source, context, {filename, timeout});
   evaluate(gunzipSync(Buffer.from(request.source, 'base64')).toString('utf8'), 'corridor-runtime.js');
+  evaluate(readFileSync(join(__dirname, '..', 'difficulty.js'), 'utf8'), 'oracle-difficulty.js');
   evaluate(readFileSync(join(__dirname, '..', 'dispatch.js'), 'utf8'), 'oracle-dispatch.js');
   context.oracleRequest = JSON.stringify({
     lane: request.lane, flag_keys: request.flag_keys, expected: request.expected, case: request.case,

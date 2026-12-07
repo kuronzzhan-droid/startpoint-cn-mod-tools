@@ -3,6 +3,32 @@ import { get, post } from "./api";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+export interface DifficultyField {
+  id: string;
+  pointer: string;
+  file: string | null;
+  group: string;
+  label: string;
+  kind: "number" | "decimal" | "wide_integer";
+  value: number | string;
+  status: "verified" | "candidate" | "unavailable";
+  reason: string;
+}
+
+export interface DifficultyView {
+  profile: string | null;
+  fields: DifficultyField[];
+  a10_reference: { source_quest_id: number | string; target_hp: number | string; target_atk: number | string }[] | null;
+  a10_hp_anchors: string[] | null;
+  endless: {
+    theme_pool: { solo: { id: string; name: string | null }[] } | null;
+    elite_affixes: { id: string; weight_bps: number }[] | null;
+    cycle_affixes: { id: string; weight_bps: number }[] | null;
+    floors_per_map: number;
+    maps_per_cycle: number;
+  };
+}
+
 export interface Finding {
   code: string; severity: "block" | "warning"; pointer: string; entity_type: string | null;
   entity_id: string | null; message: string; related_ids: string[]; suggested_fix: string | null;
@@ -116,7 +142,8 @@ export const corridor = {
   events: () => get<{ revision: number; events: EventEntry[]; tombstones: Tombstone[] }>("/api/corridor/events"),
   encounters: () => get<EncounterPage>("/api/corridor/encounters"),
   locales: (q: string) => get<{ revision: number; count: number; items: LocaleRow[]; totals: Record<string, number> }>("/api/corridor/locales?" + q),
-  rules: () => get<{ revision: number; fields: RuleField[]; groups: Record<string, string>; rules: Json }>("/api/corridor/rules"),
+  rules: () => get<{ revision: number; fields: RuleField[]; groups: Record<string, string>; rules: Json;
+    difficulty?: DifficultyView }>("/api/corridor/rules"),
   validation: () => get<Validation>("/api/corridor/validation"),
   diff: (against: string) => get<DiffResult>("/api/corridor/diff?against=" + encodeURIComponent(against)),
   releases: () => get<{ releases: ReleaseSummary[] }>("/api/corridor/releases"),

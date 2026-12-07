@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { corridor, Json, RuleField } from "../../corridorApi";
 import { Notice } from "../common";
+import { DifficultyFields } from "./DifficultyFields";
 import { Num, Tag, useCorridor } from "./widgets";
 
 const ORDER = ["economy", "shop", "rewards", "map", "difficulty"];
@@ -65,7 +66,7 @@ function TierBands({ field, onSet }: { field: RuleField; onSet: (value: Json) =>
 
 export function BalancePage() {
   const { run, tick, setError } = useCorridor();
-  const [data, setData] = useState<{ fields: RuleField[]; groups: Record<string, string>; rules: Json } | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof corridor.rules>> | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   useEffect(() => { corridor.rules().then(setData, (e: Error) => setError(e.message)); }, [tick]);
   if (!data) return <div class="loading">读取规则…</div>;
@@ -91,6 +92,8 @@ export function BalancePage() {
           ))}
         </div>
       ))}
+      {data.difficulty ? <DifficultyFields difficulty={data.difficulty}
+        onSet={(field, value) => run([{ op: "difficulty.set", pointer: field.pointer, value }], field.label)} /> : null}
       <div class="cor-card">
         <h3>只读字段</h3>
         <p class="small muted">协议/宿主（700110/1）/data_dir/rules_revision/三幕 45 层结构/v3 固定的三选一与精英三轮/旧 enemy_scale/别名表/调试开关不在这里编辑：
