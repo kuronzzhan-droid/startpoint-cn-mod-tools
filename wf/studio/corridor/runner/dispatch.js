@@ -85,7 +85,8 @@
           const body = bodyFor(step, script.seed, now);
           const difficulty = global.__wf_difficulty;
           const shopWalk = script.shop_trace && ['shop_walk', 'room_shop_walk'].includes(step.op);
-          value = shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
+          value = step.op === 'simulate_run' && lane === 'solo' ? global.__wf_simulate_run(script, dispatch)
+            : shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
             : poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
             : Object.hasOwn(difficulty ?? {}, step.op) ? difficulty[step.op](body)
             : JSON.parse(dispatch(step.op, JSON.stringify(body)));

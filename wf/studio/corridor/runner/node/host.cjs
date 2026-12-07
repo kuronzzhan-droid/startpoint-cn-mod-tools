@@ -57,6 +57,11 @@ function run(request) {
   if (request.case.shop_trace) {
     evaluate(readFileSync(join(__dirname, '..', 'shop_walk.js'), 'utf8'), 'shop-walk.js');
   }
+  if (request.case.steps.some(step => step.op === 'simulate_run')) {
+    for (const name of ['simulation_battle.js', 'simulation.js']) {
+      evaluate(readFileSync(join(__dirname, '..', name), 'utf8'), name);
+    }
+  }
   evaluate(readFileSync(join(__dirname, '..', 'dispatch.js'), 'utf8'), 'oracle-dispatch.js');
   context.oracleRequest = JSON.stringify({
     lane: request.lane, flag_keys: request.flag_keys, expected: request.expected, case: request.case,

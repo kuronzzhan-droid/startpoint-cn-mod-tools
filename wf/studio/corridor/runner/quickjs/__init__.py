@@ -51,6 +51,8 @@ class QuickJs:
                 observers.append("pool_walk.js")
             if case.get("shop_trace"):
                 observers.append("shop_walk.js")
+            if any(step["op"] == "simulate_run" for step in case.get("steps", ())):
+                observers.extend(("simulation_battle.js", "simulation.js"))
             for name in observers:
                 observer = DRIVER.with_name(name).read_bytes()
                 self._invoke(handle, self.dll.wf_qjs_eval, observer, len(observer), name.encode("ascii"), 30000)
