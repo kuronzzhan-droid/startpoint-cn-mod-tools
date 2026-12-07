@@ -102,6 +102,15 @@ def _strip_programs(group: dict) -> dict:
     return group
 
 
+def character_levels(source: StudioSource, cid: str) -> list[dict]:
+    """Read status rows from the current candidate, including legacy sparse rows."""
+    return sorted(
+        ({"level": numeric(level), "hp": hp, "atk": atk}
+         for level, hp, atk in source.table("status").get(cid, [])),
+        key=lambda entry: entry["level"] if isinstance(entry["level"], int) else 0,
+    )
+
+
 def character_detail(source: StudioSource, cid: str, *, official_source=None, base_source=None) -> dict | None:
     rows = source.table("character").get(cid)
     if not rows or not rows[0]:
@@ -126,9 +135,6 @@ def character_detail(source: StudioSource, cid: str, *, official_source=None, ba
         {"id": "board3", "label": "三板（觉醒）", "slots": [a for a in abilities if a["awakeRows"]],
          "rowsKey": "awakeRows"},
     ]
-    levels = sorted(({"level": numeric(level), "hp": hp, "atk": atk}
-                     for level, hp, atk in source.table("status").get(cid, [])),
-                    key=lambda entry: entry["level"] if isinstance(entry["level"], int) else 0)
     return {
         "id": cid, "code": row[0], "name": cell(text, 0) or row[0], "nameEn": cell(text, 1),
         "title": cell(text, 3), "rarity": numeric(cell(row, 2)), "elementId": cell(row, 3),
@@ -138,7 +144,7 @@ def character_detail(source: StudioSource, cid: str, *, official_source=None, ba
         "gender": GENDERS.get(cell(row, 7), cell(row, 7)), "cv": cell(text, 11), "profile": cell(text, 2),
         "origin": _official_status(source, cid, row, official_source),
         "boardRule": BOARD_RULE, "boards": boards, "leader": leader, "abilities": abilities,
-        "skills": skills, "switch": switch, "levels": levels,
+        "skills": skills, "switch": switch, "levels": character_levels(source, cid),
         "describeNote": "中文描述由 wf_describe 按数据行语义生成，不是游戏客户端原文；有覆盖文案时优先显示覆盖文案。",
         "sources": [source.citation(name) for name in ("character", "text", "ability", "leader", "skill", "strings")],
         "raw": {"character": row, "characterText": text},
