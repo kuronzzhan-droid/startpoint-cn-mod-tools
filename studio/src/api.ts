@@ -416,7 +416,13 @@ export interface PortraitInfo {
   notes: string[];
 }
 
+export interface SpeechReplacement {
+  changeId: string;
+  row: number;
+}
+
 export interface VoiceLine {
+  draftSpeechRow?: number;
   constraint?: string;
   evoLevel?: string;
   voice: string | null;
@@ -522,7 +528,8 @@ export const drafts = {
     notify(cid, post<WriteResult>(`/api/drafts/${cid}/portrait`, body)),
   checkPixel: (cid: string, body: unknown) => post<PixelCheckResult>(`/api/drafts/${cid}/pixel`, { ...(body as object), dryRun: true }, { readonly: true }),
   savePixel: (cid: string, body: unknown) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/pixel`, body)),
-  addSpeech: (cid: string, rows: string[][]) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/speech`, { rows })),
+  addSpeech: (cid: string, rows: string[][], replace?: SpeechReplacement) =>
+    notify(cid, post<WriteResult>(`/api/drafts/${cid}/speech`, { rows, replace })),
   saveVoice: (cid: string, body: { voice: string; audio: string; filename: string }) =>
     notify(cid, post<WriteResult>(`/api/drafts/${cid}/voice`, body)),
   revert: (cid: string, change: string) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/changes/${change}/revert`, {})),

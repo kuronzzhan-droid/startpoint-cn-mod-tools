@@ -24,7 +24,6 @@ from .portrait import GROUP_LABEL as GROUP_LABELS, GROUPS as GROUP_SPECS, SHAPE_
 from .portrait import SLOT_USE as SLOT_USES, PortraitService
 
 ROOT_DIR = {"common": "common", "medium": "medium", "android": "android"}
-_VOICE = re.compile(r"^[a-z0-9_]+(/[a-z0-9_]+)+$")
 
 
 def b64(text: str, what: str) -> bytes:
@@ -74,10 +73,10 @@ class DraftOps:
         return codes or [c["code"] for c in items]
 
     # -- helpers ----------------------------------------------------------
-    def _file_maker(self, cid: str, writer=None):
+    def _file_maker(self, cid: str, writer=None, *, directory="files"):
         """Draft file entries; ``writer(relative, data)`` stages a file instead of writing it now."""
         def make(logical: str, root: str, data: bytes, encoding: str, *, approximate: bool, note: str = "") -> dict:
-            relative = f"files/{ROOT_DIR[root]}/{logical}"
+            relative = f"{directory}/{ROOT_DIR[root]}/{logical}"
             (writer or (lambda rel, raw: self.store.write_file(cid, rel, raw)))(relative, data)
             from .deliver_media import read_root
             base_raw = read_root(self.source, root, logical)
@@ -218,24 +217,28 @@ class DraftOps:
         bound = ops_for(self, cid)
         if bound is not self:
             return bound.voice_lines(cid)
-        info = self.character(cid)
-        code = info["code"]
-        from .speech import effective_rows, coverage
-        rows = effective_rows(self.source, cid, self.store.load(cid))
+        from .speech import additions, coverage, effective_rows, speech_code
+        changeset = self.store.load(cid) or {"changes": []}
+        code = speech_code(self, cid, changeset)
+        rows = effective_rows(self.source, cid, changeset)
+        speech = additions(changeset)
+        baseline_count = len(rows) - len(speech["params"]["rows"]) if speech else len(rows)
         lines, seen = [], set()
         for number, cells in enumerate(rows, 1):
             cells = cells + [""] * (5 - len(cells))
             voice = cells[4]
             entry = {"voice": voice if voice and voice != "(None)" else None, "speechRow": number,
                      "kind": cells[0], "constraint": cells[1], "evoLevel": cells[2], "subtitle": cells[3]}
+            if number > baseline_count:
+                entry["draftSpeechRow"] = number - baseline_count
             if entry["voice"]:
                 seen.add(voice)
             lines.append(entry)
         for voice in voice_mod.FIXED_LINES:
-            if voice not in seen and self.assets.locate(f"character/{code}/voice/{voice}.mp3"):
+            if voice not in seen and ("characterCreate" in changeset or
+                                      self.assets.locate(f"character/{code}/voice/{voice}.mp3")):
                 lines.append({"voice": voice, "speechRow": None, "kind": "", "subtitle": ""})
                 seen.add(voice)
-        changeset = self.store.load(cid) or {"changes": []}
         drafts = {c["target"]["voice"]: c for c in changeset["changes"] if c["kind"] == "voice_line"}
         for voice, change in drafts.items():
             if voice not in seen:
@@ -260,55 +263,81 @@ class DraftOps:
             result.append(item)
         return {"characterId": cid, "code": code, "lines": result,
                 "checks": coverage(rows),
-                "speechChangeId": next((c["id"] for c in changeset["changes"] if c["kind"] == "speech_rows"), None),
+                "speechChangeId": speech["id"] if speech else None,
                 "format": "44.1kHz · 单声道 · 96kbps CBR（官方 40/40 抽样）",
-                "note": "台词来自 character_speech（主页/入队/觉醒）与固定名战斗语音；可追加五列台词，"
+                "note": "台词来自 character_speech（主页/入队/觉醒）与固定名战斗语音；可追加五列台词或编辑草稿自有行，"
                         "主页必须覆盖未进化和进化两态，缺少会触发 2265。"}
 
     def voice_save(self, cid: str, request: dict) -> dict:
         from .character_clone import ops_for
-        bound = ops_for(self, cid)
-        if bound is not self:
-            return bound.voice_save(cid, request)
         validate(request, "voiceRequest")
-        info = self.character(cid)
+        from .deliver_media import read_root
+        from .speech import speech_code, voice_logical
         voice = request["voice"]
-        if not _VOICE.match(voice):
-            raise DraftError("语音路径无效")
-        known = {line["voice"] for line in self.voice_lines(cid)["lines"] if line["voice"]}
-        if voice not in known:
-            raise DraftError(f"{voice} 不是已登记的语音路径，请先新增台词")
+        with self.store.transaction():
+            bound = ops_for(self, cid)
+            code = speech_code(bound, cid, self.store.load(cid))
+            logical = voice_logical(code, voice)
+            bound._registered_voice(cid, voice)
         audio = b64(request["audio"], "音频")
         if not audio:
-            raise DraftError("音频为空")
+            raise DraftError(f"{logical}：音频为空")
         loudness = float(request.get("loudness", voice_mod.LOUDNESS[voice_mod.category(voice)]))
-        mp3, fmt = voice_mod.convert(audio, request["filename"], loudness)
+        try:
+            mp3, fmt = voice_mod.convert(audio, request["filename"], loudness)
+        except (DraftError, ValueError) as exc:
+            raise DraftError(f"{logical}：{exc}") from exc
         seconds = round(voice_mod.mp3_duration(mp3), 2)
-        logical = f"character/{info['code']}/voice/{voice}.mp3"
-        original = self.assets.read(logical)
-        ext = re.sub(r"[^a-z0-9]", "", request["filename"].rsplit(".", 1)[-1].lower())[:5] or "bin"
-        source_rel = f"sources/voice/{voice.replace('/', '__')}.{ext}"
-        self.store.write_file(cid, source_rel, audio)
-        make = self._file_maker(cid)
-        checks = voice_mod.duration_checks(voice, seconds)
-        subtitle = next((l["subtitle"] for l in self.voice_lines(cid)["lines"] if l["voice"] == voice), "")
-        built = {
-            "title": f"语音 {voice_mod.label_for(voice)}（{voice}）",
-            "target": {"voice": voice},
-            "params": {"sourceName": request["filename"][:120], "sourceFile": source_rel, "loudness": loudness,
-                       "durationSeconds": seconds,
-                       "originalDurationSeconds": round(voice_mod.mp3_duration(original), 2) if original else None,
-                       "format": fmt, "subtitle": subtitle},
-            "files": [make(logical, "common", mp3, "mp3", approximate=False,
-                           note=f"ffmpeg 两遍 loudnorm → {loudness} LUFS，CBR 96k；已通过 mp3_encode 存储态校验")],
-            "pending": [],
-            "checks": checks,
-        }
-        return self._commit(cid, info["code"], "voice_line", built)
+
+        with self.store.transaction():
+            bound = ops_for(self, cid)
+            draft = self.store.load(cid)
+            if speech_code(bound, cid, draft) != code:
+                raise DraftError(f"{logical}：转码期间角色草稿身份已变化")
+            line = bound._registered_voice(cid, voice)
+            if draft and "characterCreate" in draft and read_root(bound.source, "common", logical) is not None:
+                raise DraftError(f"正式草稿的私有语音路径已占用：{logical}")
+            change_id = new_change_id()
+            ext = re.sub(r"[^a-z0-9]", "", request["filename"].rsplit(".", 1)[-1].lower())[:5] or "bin"
+            source_rel = f"sources/voice/{change_id}.{ext}"
+            staged = {source_rel: audio}
+            make = bound._file_maker(cid, staged.__setitem__, directory=f"files/voice/{change_id}")
+            change = {
+                "id": change_id, "kind": "voice_line", "createdAt": now(),
+                "title": f"语音 {voice_mod.label_for(voice)}（{voice}）",
+                "target": {"voice": voice},
+                "params": {"sourceName": request["filename"][:120], "sourceFile": source_rel, "loudness": loudness,
+                           "durationSeconds": seconds, "originalDurationSeconds": line.get("durationSeconds"),
+                           "format": fmt, "subtitle": line["subtitle"]},
+                "files": [make(logical, "common", mp3, "mp3", approximate=False,
+                               note=f"ffmpeg 两遍 loudnorm → {loudness} LUFS，CBR 96k；已通过 mp3_encode 存储态校验")],
+                "pending": [],
+                "checks": voice_mod.duration_checks(voice, seconds),
+            }
+            validate(change, "change")
+            try:
+                for relative, data in staged.items():
+                    self.store.write_file(cid, relative, data)
+                changeset, dropped = self.store.put_changes(cid, code, bound.source.version, [change])
+            except Exception:
+                for relative in staged:
+                    path = self.store.resolve(cid, relative)
+                    path.unlink(missing_ok=True)
+                    path.with_name(path.name + ".tmp").unlink(missing_ok=True)
+                raise
+            self.store.prune(cid, dropped)
+        return {"change": change, "changeset": changeset, "status": status(changeset)}
+
+    def _registered_voice(self, cid, voice):
+        line = next((item for item in self.voice_lines(cid)["lines"] if item["voice"] == voice
+                     and (item["speechRow"] is not None or voice in voice_mod.FIXED_LINES)), None)
+        if line is None:
+            raise DraftError(f"{voice} 不是已登记的语音路径，请先新增台词")
+        return line
 
     # -- lifecycle --------------------------------------------------------
     def revert(self, cid: str, change_id: str) -> dict:
-        with self.store._lock:
+        with self.store.transaction():
             draft = self.store.load(cid)
             baseline = None
             if any(c["id"] == change_id and c["kind"] == "speech_rows" for c in (draft or {}).get("changes", [])):
