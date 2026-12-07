@@ -197,9 +197,10 @@ def requires_of(raw):
 
 # ---------------------------------------------------------------- context
 class Batch:
-    def __init__(self, workspace: dict, master):
+    def __init__(self, workspace: dict, master, pool_target=None):
         self.ws = copy.deepcopy(workspace)
         self.master = master
+        self.pool_target = pool_target
         self.results: list[dict] = []
         self.next_revision = workspace["revision"] + 1
 
@@ -787,6 +788,22 @@ def cmd_sr006(batch, command):
         raise CommandError(str(exc)) from None
 
 
+def cmd_pool_edit(b: Batch, cmd):
+    from .pool_edits import edit_policy
+    from .pool_rules import edit_mod
+    from .runner.inputs import InputError
+    from .source_map import RuleSourceError
+
+    if b.pool_target is None:
+        raise CommandError("需要审定的卡池规则目标")
+    try:
+        if cmd["op"] == "pool.mod_weight":
+            return edit_mod(b.ws, b.pool_target, cmd.get("patch"))
+        return edit_policy(b, b.pool_target, cmd)
+    except (InputError, RuleSourceError) as exc:
+        raise CommandError(str(exc)) from exc
+
+
 HANDLERS = {
     "sr006.create": cmd_sr006,
     "sr006.update": cmd_sr006,
@@ -812,15 +829,17 @@ HANDLERS = {
     "event.option.move": cmd_option_move,
     "locale.set": cmd_locale_set,
     "source.relock": cmd_source_relock,
+    "pool.policy": cmd_pool_edit,
+    "pool.mod_weight": cmd_pool_edit,
 }
 
 
-def apply(workspace: dict, commands: list, master) -> tuple[dict, list[dict]]:
+def apply(workspace: dict, commands: list, master, *, pool_target=None) -> tuple[dict, list[dict]]:
     if not isinstance(commands, list) or not commands:
         raise CommandError("commands 必须是非空列表")
     if len(commands) > 500:
         raise CommandError("一次最多 500 条命令")
-    batch = Batch(workspace, master)
+    batch = Batch(workspace, master, pool_target)
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, dict) or cmd.get("op") not in HANDLERS:
             raise CommandError(f"第 {i + 1} 条：未知命令 {cmd.get('op') if isinstance(cmd, dict) else cmd!r}")

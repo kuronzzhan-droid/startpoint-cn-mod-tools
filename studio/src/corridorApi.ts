@@ -34,9 +34,35 @@ export interface PoolItem {
   policy: Record<string, Json>; group?: string; level_min?: number; level_max?: number; awakening_max?: number;
   enhancement_cap?: number; soul_id?: number | null; soul_excluded_reason?: string | null; first_seen?: string | null;
   source_equipment_ids?: string[]; level_max_soul?: number; starter_role?: string | null;
+  tag_profiles?: Json[];
 }
 export interface PoolPage { revision: number; total: number; page: number; size: number; items: PoolItem[];
   summary: Record<string, Json>; boss_playable?: { enabled: boolean; min_act: number }; rules?: Record<string, Json> }
+
+export type PoolKind = "characters" | "weapons" | "souls";
+export type PoolEntry = "start" | "battle" | "shop" | "reroll";
+export interface PoolIssue { code: string; path: string; message?: string }
+export interface PoolField {
+  id: string; status: "verified" | "candidate" | "unavailable";
+  consumers: Record<string, { status: string; reason: string | null }>;
+}
+export interface ModWeight {
+  enabled: boolean; tier4_factor: number; natural_share_cap: number; max_mod_per_offer: number;
+}
+export interface PoolContext {
+  revision: number; identity?: string; mod_weight?: ModWeight; mod_weight_sha256?: string;
+  fields?: PoolField[]; preview_available?: boolean; issue?: PoolIssue;
+}
+export interface PoolRequest { seed: number; element_mode: "fixed" | "all"; seats: number }
+export interface PoolTrace extends Record<string, Json> { entry: PoolEntry; stage: string }
+export interface PoolRun {
+  matched: boolean; issues?: PoolIssue[]; difference?: { path: string };
+  entries: Record<PoolEntry, PoolTrace[]>;
+}
+export interface PoolPreview {
+  revision: number; request?: PoolRequest; baseline?: PoolRun; draft?: PoolRun;
+  first_difference?: { path: string } | null; issue?: PoolIssue;
+}
 
 export interface RelicEntry {
   relic: Record<string, Json>; effects: Record<string, Json>[]; shape: "effect" | "effects";
@@ -93,9 +119,12 @@ export const corridor = {
   status: () => get<CorridorStatus>("/api/corridor/status"),
   registry: () => get<Registry>("/api/corridor/registry"),
   characters: (q: string) => get<PoolPage>("/api/corridor/characters?" + q),
-  character: (id: string) => get<{ item: PoolItem; master: Record<string, Json> }>(`/api/corridor/characters/${id}`),
+  character: (id: string) => get<{ revision: number; item: PoolItem; master: Record<string, Json> }>(`/api/corridor/characters/${id}`),
   weapons: (q: string) => get<PoolPage>("/api/corridor/weapons?" + q),
   souls: (q: string) => get<PoolPage>("/api/corridor/souls?" + q),
+  poolRules: () => get<PoolContext>("/api/corridor/pool-rules"),
+  previewPools: (revision: number, request: PoolRequest) =>
+    post<PoolPreview>("/api/corridor/pool-rules/preview", { revision, ...request }),
   relics: () => get<{ revision: number; relics: RelicEntry[]; tombstones: Tombstone[] }>("/api/corridor/relics"),
   events: () => get<{ revision: number; events: EventEntry[]; tombstones: Tombstone[] }>("/api/corridor/events"),
   encounters: () => get<EncounterPage>("/api/corridor/encounters"),
