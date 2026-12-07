@@ -32,8 +32,8 @@ export function LocalesPage() {
   }, [q, missing, tick]);
   return (
     <div class="cor">
-      <Notice>locales_v3.json 是展示文本的真值：保存中文时同步回填遗物/事件里的旧中文字段。注意这份文本编进客户端（AbyssI18nContentV3），
-        服务端只下发 key——改文案要重编客户端后才在游戏里可见；新增遗物/事件缺英文会阻断发布。</Notice>
+      <Notice>本页编辑 locales_v3.json。保存中文会同步回填旧遗物和事件的中文字段，新增遗物或事件缺英文会阻断发布。
+        现代故事使用独立双语文本。客户端文本能否从开发目录加载，取决于目标版本的挂载能力。</Notice>
       <div class="cor-toolbar">
         <input type="search" placeholder="搜 key / 中文 / 英文" value={q} onInput={(e) => setQ((e.currentTarget as HTMLInputElement).value)} />
         <label class="small"><input type="checkbox" checked={missing} onChange={(e) => setMissing((e.currentTarget as HTMLInputElement).checked)} /> 只看缺失</label>
