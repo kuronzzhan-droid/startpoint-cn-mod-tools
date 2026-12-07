@@ -102,18 +102,30 @@ class CompiledDevDraft:
     server_before: dict[str, str]
     member_before: dict[str, str] = field(default_factory=dict)
     base_version: str = ""
+    trial: dict[str, Any] | None = None
+    unity_preimages: dict[str, list] = field(default_factory=dict)
+    base_inputs: dict[str, str | None] = field(default_factory=dict)
 
-    @property
-    def draft_hash(self) -> str:
-        manifest = {
+    def manifest(self) -> dict[str, Any]:
+        from dataclasses import asdict
+
+        return {
             "draft": self.name,
             "revision": self.revision,
             "version": self.base_version,
+            "baseInputs": self.base_inputs,
             "members": {path: hashlib.sha256(raw).hexdigest() for path, raw in self.members.items()},
             "memberBefore": self.member_before,
             "servers": {path: hashlib.sha256(raw).hexdigest() for path, raw in self.servers.items()},
             "serverBefore": self.server_before,
+            "trial": self.trial,
+            "unityPreimages": {name: [asdict(match) for match in matches]
+                               for name, matches in self.unity_preimages.items()},
         }
+
+    @property
+    def draft_hash(self) -> str:
+        return _manifest_hash(self.manifest())
         return hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest()
 
     def require_binding(self, revision: int | None, draft_hash: str | None) -> None:
@@ -434,52 +446,77 @@ def _resolve_subject(app, kind: str, subject_id: str):
     raise DraftError(f"不支持的草稿类型：{kind}")
 
 
-def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
+def compile_dev_draft(app, kind: str, subject_id: str, *, config: DevRunConfig | None = None,
+                      unity_base=None) -> CompiledDevDraft:
     """Resolve one draft revision for trial runs and local Unity export."""
     canonical_id, store, changeset = _resolve_subject(app, kind, subject_id)
+    formal = kind == "character" and changeset and "characterAuthoring" in changeset
+    if formal and unity_base is None:
+        from .devrun_base import open_unity_base
+        with open_unity_base(config or load_devrun_config(), version=app.source.version) as base:
+            return _compile_dev_draft(app, kind, canonical_id, store, changeset, unity_base=base)
+    return _compile_dev_draft(app, kind, canonical_id, store, changeset,
+                              unity_base=unity_base if formal else None)
+
+
+def _compile_dev_draft(app, kind, canonical_id, store, changeset, *, unity_base):
     draft_name = _safe_draft_name(kind, canonical_id)
     desired: dict[str, bytes] = {}
     member_before: dict[str, str] = {}
     servers, server_before = {}, {}
-    if changeset and changeset.get("changes"):
+    trial, preimages = None, {}
+    if changeset and (changeset.get("changes") or unity_base is not None):
+        server_dir = getattr(app, "server_dir", None)
         members, servers, server_before, _, _ = compile_draft(
             app.source,
             store,
             changeset,
-            server_dir=getattr(app, "server_dir", None),
+            server_dir=server_dir,
             client_profile=False,
             provides=None,
+            **({"unity_base": unity_base} if unity_base is not None else {}),
         )
+        if unity_base is not None:
+            from .devrun_character import trial_profile
+            trial = trial_profile(app.source, unity_base, changeset,
+                                  {logical: raw for (_, logical), raw in members.items()}, server_dir)
         # Prefer "common" over other roots when the same logical path appears more than once.
         ordered = sorted(members.items(), key=lambda item: (0 if item[0][0] == "common" else 1, item[0][1]))
         for (root, logical), raw in ordered:
-            before = _baseline_bytes(app.source, root, logical)
-            if raw == before:
-                continue
             rel = relative_path(logical)
             if root == "production_en":
                 rel = f"production_en/{rel}"
+            before = (unity_base.read(rel) if unity_base is not None
+                      else _baseline_bytes(app.source, root, logical))
+            if raw == before:
+                continue
             if rel not in desired:
                 desired[rel] = raw
+                if unity_base is not None:
+                    preimages[rel] = unity_base.matches(rel)
                 if before is not None:
                     member_before[rel] = hashlib.sha256(before).hexdigest()
-    return CompiledDevDraft(kind, canonical_id, draft_name, (changeset or {}).get("revision"),
-                            desired, servers, server_before, member_before,
-                            str(getattr(app.source, "version", "")))
+    return CompiledDevDraft(
+        kind, canonical_id, draft_name, (changeset or {}).get("revision"), desired, servers, server_before,
+        member_before=member_before, base_version=str(getattr(app.source, "version", "")),
+        trial=trial, unity_preimages=preimages,
+        base_inputs=(changeset["characterAuthoring"].get("baseInputs", {}) if trial is not None else {}),
+    )
 
 
 def materialize_dev_data(app, kind: str, subject_id: str, *,
                          dev_data_root: Path | None = None,
-                         revision: int | None = None, draft_hash: str | None = None) -> MaterializedDraft:
+                         revision: int | None = None, draft_hash: str | None = None,
+                         config: DevRunConfig | None = None) -> MaterializedDraft:
     """Diff-sync the requested candidate into work/dev-data/<name>."""
-    draft = compile_dev_draft(app, kind, subject_id)
+    draft = compile_dev_draft(app, kind, subject_id, config=config)
     draft.require_binding(revision, draft_hash)
     return _write_dev_data(draft, dev_data_root or DEFAULT_DEV_DATA_ROOT)
 
 
-def _write_dev_data(draft: CompiledDevDraft, root: Path) -> MaterializedDraft:
+def _write_dev_data(draft: CompiledDevDraft, root: Path, *, directory: str | None = None) -> MaterializedDraft:
     root_dir = root.resolve()
-    target_dir = (root_dir / draft.name).resolve()
+    target_dir = (root_dir / (directory or draft.name)).resolve()
     if not target_dir.is_relative_to(root_dir):
         raise DraftError("开发数据目录越界")
     desired = draft.members
@@ -539,6 +576,10 @@ def _write_dev_data(draft: CompiledDevDraft, root: Path) -> MaterializedDraft:
 
 def _canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _manifest_hash(manifest):
+    return hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest()
 
 
 def _parse_json_stdout(stdout: str, stderr: str, rc: int, tool: str) -> dict[str, Any]:
@@ -784,7 +825,7 @@ class DevRunService:
         draft_name = _safe_draft_name(kind, canonical_id)
         with self._draft_lock(draft_name):
             mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root,
-                                       revision=revision, draft_hash=draft_hash)
+                                       revision=revision, draft_hash=draft_hash, config=cfg)
             clean_tables = sorted({str(t).strip() for t in (tables or []) if str(t).strip()})
             cache_key = _canonical_json({
                 "op": "validate",
@@ -795,6 +836,7 @@ class DevRunService:
                 "noL2": bool(no_l2),
                 "noL3": bool(no_l3),
                 "wfcheck": str(wfcheck),
+                "baseArgs": self._wfcheck_global_args(cfg),
             })
             hit = None if force else self._cache_get(cache_key)
             if hit is not None:
@@ -859,7 +901,8 @@ class DevRunService:
     def simulate(self, kind: str, subject_id: str, *, spec: dict[str, Any], seeds: int = 3,
                  seed_list: list[str] | None = None, baseline_dir: str = "default",
                  request_id: str | None = None, revision: int | None = None,
-                 draft_hash: str | None = None) -> dict[str, Any]:
+                 draft_hash: str | None = None, baseline_hash: str | None = None,
+                 baseline_character: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
         try:
@@ -876,13 +919,35 @@ class DevRunService:
         draft_name = _safe_draft_name(kind, canonical_id)
 
         with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root,
-                                       revision=revision, draft_hash=draft_hash)
+            from .devrun_baseline import compare_runs, formal_baseline, frozen_root
+            from .devrun_character import baseline_spec
+
+            draft = compile_dev_draft(self.app, kind, canonical_id, config=cfg)
+            draft.require_binding(revision, draft_hash)
+            baseline = None
+            manifest_path = None
+            config_data_root = cfg.dev_data_root
+            if draft.trial is not None:
+                baseline = formal_baseline(self.app, cfg, draft, clean_spec, baseline_dir,
+                                           baseline_hash, baseline_character)
+                baseline_dir = None
+                current_root = frozen_root(cfg, draft.draft_hash)
+                manifest_path = current_root / "candidate.json"
+                if manifest_path.exists():
+                    existing = json.loads(manifest_path.read_bytes())
+                    if _manifest_hash(existing) != draft.draft_hash:
+                        raise DraftError("冻结目录的候选哈希不一致")
+                config_data_root = current_root
+            elif baseline_hash or baseline_character:
+                raise DraftError("冻结修订和指定母本对照仅用于正式新角色")
+
+            mat = _write_dev_data(draft, config_data_root, directory="d" if draft.trial is not None else None)
             params_hash = hashlib.sha256(_canonical_json({
                 "spec": clean_spec,
                 "seeds": seed_count,
                 "seedList": clean_seed_list,
                 "baselineDir": baseline_dir,
+                "baseline": baseline.label if baseline else None,
             }).encode("utf-8")).hexdigest()[:20]
             cache_key = _canonical_json({
                 "op": "simulate",
@@ -890,6 +955,7 @@ class DevRunService:
                 "hash": mat.draft_hash,
                 "params": params_hash,
                 "wfcheck": str(wfcheck),
+                "baseArgs": self._wfcheck_global_args(cfg),
             })
             hit = self._cache_get(cache_key)
             if hit is not None:
@@ -899,43 +965,26 @@ class DevRunService:
 
             specs_dir = cfg.dev_root / "specs"
             specs_dir.mkdir(parents=True, exist_ok=True)
-            spec_path = specs_dir / f"{mat.draft_name}-{params_hash}.spec.json"
-            spec_path.write_text(json.dumps(clean_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-            cmd = [
-                sys.executable, "-B", str(wfcheck),
-                *self._wfcheck_global_args(cfg),
-                "simulate",
-                "--spec", str(spec_path),
-                "--seeds", str(seed_count),
-                "--dev-data-dir", str(mat.dev_data_dir),
-                "--baseline-dir", str(baseline_dir or "default"),
-            ]
-            if clean_seed_list:
-                cmd += ["--seed-list", ",".join(clean_seed_list)]
-
-            if request_id and request_id in self._cancelled_requests:
-                self._cancelled_requests.discard(request_id)
-                raise DraftError("预演已取消")
-
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            if request_id:
-                with self._lock:
-                    self._active_procs[request_id] = proc
+            spec_path = specs_dir / f"{mat.draft_name}-{mat.draft_hash[:16]}-{params_hash}.spec.json"
             try:
-                stdout, stderr = proc.communicate(timeout=600)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise DraftError("wfcheck simulate 执行超时") from None
+                payload = self._simulate_pass(cfg, wfcheck, spec_path, clean_spec, seed_count,
+                    clean_seed_list, mat.dev_data_dir, baseline_dir, request_id)
+                if baseline is not None:
+                    payload["baseline"] = baseline.label
+                    if baseline.character is not None:
+                        before_spec = baseline_spec(clean_spec, draft.trial["character"], baseline.character)
+                        before_path = spec_path.with_suffix(".baseline.json")
+                        before = self._simulate_pass(cfg, wfcheck, before_path, before_spec, seed_count,
+                            clean_seed_list, baseline.data_dir, None, request_id)
+                        compare_runs(payload, before)
+                if (manifest_path is not None and not manifest_path.exists()
+                        and payload.get("runs") and all(not run.get("exception") for run in payload["runs"])):
+                    temporary = manifest_path.with_suffix(f".{secrets.token_hex(4)}.tmp")
+                    try:
+                        temporary.write_text(_canonical_json(draft.manifest()) + "\n", encoding="utf-8")
+                        temporary.replace(manifest_path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
             finally:
                 if request_id:
                     with self._lock:
@@ -948,7 +997,6 @@ class DevRunService:
             if cancelled:
                 raise DraftError("预演已取消")
 
-            payload = _parse_json_stdout(stdout, stderr, proc.returncode, "wfcheck simulate")
             payload["cached"] = False
             payload["draftHash"] = mat.draft_hash
             payload["draftName"] = mat.draft_name
@@ -959,6 +1007,36 @@ class DevRunService:
             self._cache_put(cache_key, payload)
             self._record_last_simulate(mat.draft_name, clean_spec, payload)
             return payload
+
+    def _simulate_pass(self, cfg, wfcheck, spec_path, spec, seeds, seed_list,
+                       data_dir, baseline_dir, request_id):
+        spec_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        cmd = [sys.executable, "-B", str(wfcheck), *self._wfcheck_global_args(cfg),
+               "simulate", "--spec", str(spec_path), "--seeds", str(seeds)]
+        if data_dir is not None:
+            cmd += ["--dev-data-dir", str(data_dir)]
+        if baseline_dir:
+            cmd += ["--baseline-dir", str(baseline_dir)]
+        if seed_list:
+            cmd += ["--seed-list", ",".join(seed_list)]
+        with self._lock:
+            if request_id and request_id in self._cancelled_requests:
+                raise DraftError("预演已取消")
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", errors="replace", creationflags=_CREATE_NO_WINDOW)
+            if request_id:
+                self._active_procs[request_id] = proc
+        try:
+            stdout, stderr = proc.communicate(timeout=600)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise DraftError("wfcheck simulate 执行超时") from None
+        with self._lock:
+            if request_id and request_id in self._cancelled_requests:
+                raise DraftError("预演已取消")
+        return _parse_json_stdout(stdout, stderr, proc.returncode, "wfcheck simulate")
 
     def _record_last_simulate(self, draft_name: str, spec: dict[str, Any], payload: dict[str, Any]) -> None:
         summary = payload.get("summary") or {}
@@ -995,13 +1073,16 @@ class DevRunService:
         draft_name = _safe_draft_name(kind, canonical_id)
 
         with self._draft_lock(draft_name):
-            draft = compile_dev_draft(self.app, kind, canonical_id)
+            draft = compile_dev_draft(self.app, kind, canonical_id, config=cfg)
             draft.require_binding(revision, draft_hash)
+            if draft.trial is not None:
+                from .devrun_character import require_character
+                require_character(clean_spec, canonical_id)
         job_id = "job-" + secrets.token_hex(6)
         job_dir = (cfg.dev_root / "jobs" / job_id).resolve()
         job_dir.mkdir(parents=True, exist_ok=False)
         # Queued and running players keep their own input files across edits.
-        mat = _write_dev_data(draft, job_dir / "data")
+        mat = _write_dev_data(draft, job_dir, directory="d")
         spec_path = job_dir / "spec.json"
         result_path = job_dir / "result.json"
         clean_spec["result_path"] = str(result_path)
@@ -1154,14 +1235,29 @@ class DevRunService:
             return {"ok": True, "id": job_id, "status": "cancelling"}
         return {"ok": False, "id": job_id, "status": "not_found"}
 
-    def presets(self, *, character_id: str | None = None, element: str | None = None) -> dict[str, Any]:
+    def presets(self, *, character_id: str | None = None, element: str | None = None,
+                revision: int | None = None) -> dict[str, Any]:
         """Build default full-level same-element party and solo party presets."""
+        draft, candidate, trial_specs, effective_equipment = None, None, {}, None
         chars = self.app.character_list()
+        if character_id:
+            cid, store, changeset = _resolve_subject(self.app, "character", character_id)
+            if changeset and "characterAuthoring" in changeset:
+                from .devrun_base import open_unity_base
+                from .devrun_character import effective_party
+                with open_unity_base(self.config(), version=self.app.source.version) as base:
+                    draft = _compile_dev_draft(self.app, "character", cid, store, changeset, unity_base=base)
+                    draft.require_binding(revision, None)
+                    candidate = draft.trial["character"]
+                    element = draft.trial["element"]
+                    chars, trial_specs, effective_equipment = effective_party(self.app, base, element, cid)
         by_id = {str(c["id"]): c for c in chars}
         target = by_id.get(str(character_id)) if character_id else None
         wanted_el = target["element"] if target else (element or "火")
 
         def char_spec(cid_str: str) -> dict[str, Any]:
+            if candidate is not None:
+                return candidate if cid_str == character_id else trial_specs[cid_str]
             return {
                 "id": int(cid_str),
                 "level": 100,
@@ -1202,7 +1298,9 @@ class DevRunService:
         pool = same_el + others
 
         main_ids: list[str] = []
-        if target and str(target["id"]).isdigit():
+        if candidate is not None:
+            main_ids.append(character_id)
+        elif target and str(target["id"]).isdigit():
             main_ids.append(str(target["id"]))
         for c in pool:
             if len(main_ids) >= 3:
@@ -1219,7 +1317,9 @@ class DevRunService:
 
         equip_ids = list(DEFAULT_EQUIPMENTS)
         try:
-            eq_table = self.app.source.table("equipment")
+            eq_table = effective_equipment if candidate is not None else self.app.source.table("equipment")
+            if candidate is not None and not eq_table:
+                equip_ids = []
             if isinstance(eq_table, dict) and eq_table:
                 available = [eid for eid in DEFAULT_EQUIPMENTS if str(eid) in eq_table]
                 if len(available) < 3:
@@ -1252,6 +1352,7 @@ class DevRunService:
             "ability_soul_ids": [equip_ids[0] if equip_ids else None, None, None],
         }
         return {
+            **({"draftHash": draft.draft_hash, "revision": draft.revision} if draft is not None else {}),
             "element": wanted_el,
             "defaultQuest": dict(DEFAULT_PRACTICE_QUEST),
             "defaultParty": default_party,

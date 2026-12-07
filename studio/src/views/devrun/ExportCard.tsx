@@ -32,8 +32,10 @@ export function ExportCard({ kind, subjectId, validate, validating, hasIssues }:
     setError("");
     try {
       const report = await validate();
-      if (controller.signal.aborted) return;
-      const exported = await devrunApi.exportDraft({ kind, id: subjectId, revision: report?.revision }, controller.signal);
+      if (controller.signal.aborted || !report) return;
+      const exported = await devrunApi.exportDraft({
+        kind, id: subjectId, revision: report.revision, draftHash: report.draftHash,
+      }, controller.signal);
       setResult(exported);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));

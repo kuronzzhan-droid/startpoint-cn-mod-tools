@@ -49,7 +49,7 @@ def release_input(tmp_path, monkeypatch):
     draft = CompiledDevDraft("character", "111003", "character-111003", 3,
                             {ABILITY: b"new ability", ART: b"portrait", QUEST: b"quest", TERRAIN: b"map"},
                             {TARGET: b'{"ability":{"one":2,"new":4}}'}, {TARGET: sha256(before)})
-    monkeypatch.setattr(devrun_export, "compile_dev_draft", lambda *args: draft)
+    monkeypatch.setattr(devrun_export, "compile_dev_draft", lambda *args, **kwargs: draft)
     return root, SimpleNamespace(server_dir=tmp_path / "mirror"), config, draft
 
 
@@ -86,10 +86,13 @@ def test_export_classification_overlay_tsv_and_server_diff(release_input):
 
 
 def test_export_refuses_stale_revision_and_never_publishes_partial_output(release_input):
-    root, app, config, _ = release_input
+    root, app, config, draft = release_input
     with pytest.raises(DraftError, match="草稿已更新"):
         devrun_export.export_draft(app, config, "character", "111003", revision=2)
     put(app.server_dir, TARGET, b"{}")
+    with pytest.raises(DraftError, match="镜像已变化"):
+        devrun_export.export_draft(app, config, "character", "111003", revision=3)
+    draft.server_before[TARGET] = None
     with pytest.raises(DraftError, match="镜像已变化"):
         devrun_export.export_draft(app, config, "character", "111003", revision=3)
     assert not list(root.iterdir())

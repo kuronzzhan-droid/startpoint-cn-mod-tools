@@ -1,7 +1,7 @@
 // Card C「游戏内试战」: reuses Card B quest/party, skill_demo + fixed seed toggles, gated PC Player job polling.
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-  BattleJob, devrunApi, DevBattlePartySpec, DevBattleSpec, DevRunKind, DevRunQuestOption,
+  BattleJob, devBattleSpec, devrunApi, DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunQuestOption,
   DevRunStatus, formatNumberCompact, formatSecondsMs,
 } from "../../devrunApi";
 
@@ -19,18 +19,22 @@ const OUTCOME_LABEL: Record<string, string> = {
 export function BattleCard({
   kind,
   subjectId,
+  candidate,
   status,
   issueCount,
   selectedQuest,
   party,
+  settings,
   partyLabel,
 }: {
   kind: DevRunKind;
   subjectId: string;
+  candidate: DevRunCandidateRef;
   status: DevRunStatus | null;
   issueCount: number;
   selectedQuest: DevRunQuestOption;
   party: DevBattlePartySpec | null;
+  settings: DevBattleSettings;
   partyLabel: string;
 }) {
   const [skillDemo, setSkillDemo] = useState(false);
@@ -80,16 +84,11 @@ export function BattleCard({
     if (!party || !playerAvailable) return;
     setErrorMsg(null);
     setCopied(false);
-    const spec: DevBattleSpec = {
-      quest_category: selectedQuest.quest_category,
-      quest_id: selectedQuest.quest_id,
+    const spec = devBattleSpec(selectedQuest, party, settings, {
       seed: fixedSeed ? "dev-fixed-seed-001" : "",
-      party,
       skill_demo: skillDemo,
-      auto: true,
-      time_limit_sec: 180,
-    };
-    devrunApi.battle({ kind, id: subjectId, spec }).then(
+    });
+    devrunApi.battle({ kind, id: subjectId, ...candidate, spec }).then(
       (created) => {
         setJob(created);
         if (created.status === "queued" || created.status === "starting" || created.status === "running") {
@@ -128,6 +127,8 @@ export function BattleCard({
           </span>
         ) : null}
       </header>
+      {job?.revision != null && job.revision !== candidate.revision
+        ? <div class="small muted">试战使用草稿修订 {job.revision}</div> : null}
 
       <div class="small muted">
         复用上方关卡与队伍：<strong>{selectedQuest.name}</strong> · {partyLabel}

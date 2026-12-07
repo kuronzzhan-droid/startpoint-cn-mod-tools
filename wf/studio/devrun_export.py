@@ -55,6 +55,8 @@ def _client_entries(draft, baseline, root):
         flags = file_flags(logical)
         digest = sha256(raw)
         matches = baseline.matches(logical)
+        if logical in draft.unity_preimages and matches != draft.unity_preimages[logical]:
+            raise DraftError(f"Unity 导出基底已变化，请重新校验：{logical}")
         base_shas = sorted({m.sha256 for m in matches if m.sha256 != digest})
         if matches and not base_shas:
             continue
@@ -83,14 +85,14 @@ def _server_entries(draft, server_dir, root):
         before_sha = draft.server_before[target]
         if before_sha == digest:
             continue
+        server_root = Path(server_dir).resolve()
+        prior_file = (server_root / target).resolve()
+        if not prior_file.is_relative_to(server_root):
+            raise DraftError(f"服务端镜像目标越界：{target}")
+        before = prior_file.read_bytes() if prior_file.is_file() else None
+        if (sha256(before) if before is not None else None) != before_sha:
+            raise DraftError(f"服务端镜像已变化，请重新导出：{target}")
         if before_sha is not None:
-            server_root = Path(server_dir).resolve()
-            prior_file = (server_root / target).resolve()
-            if not prior_file.is_relative_to(server_root):
-                raise DraftError(f"服务端镜像目标越界：{target}")
-            before = prior_file.read_bytes()
-            if sha256(before) != before_sha:
-                raise DraftError(f"服务端镜像已变化，请重新导出：{target}")
             before_doc = json.loads(before.decode("utf-8-sig"))
         else:
             before_doc = {}
@@ -131,7 +133,7 @@ def _report(document):
 
 def export_draft(app, config, kind: str, subject_id: str, *, revision: int | None = None,
                  draft_hash: str | None = None):
-    draft = compile_dev_draft(app, kind, subject_id)
+    draft = compile_dev_draft(app, kind, subject_id, config=config)
     draft.require_binding(revision, draft_hash)
     if not draft.members and not draft.servers:
         raise DraftError("当前草稿没有可导出的改动")

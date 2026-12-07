@@ -18,6 +18,15 @@ def _binding(body):
     return {"revision": revision, "draft_hash": draft_hash}
 
 
+def _query_revision(query):
+    revision = (query.get("revision") or [None])[0]
+    if revision is None:
+        return None
+    if not re.fullmatch(r"[0-9]{1,16}", revision):
+        raise DraftError("revision 必须是非负整数")
+    return int(revision)
+
+
 class DevRunRoutes:
     def __init__(self, app, *, service: DevRunService | None = None):
         self.app = app
@@ -35,10 +44,10 @@ class DevRunRoutes:
         return json_response(self.service.status())
 
     def presets(self, query):
-        from .server import json_response
         character_id = (query.get("characterId") or [None])[0]
         element = (query.get("element") or [None])[0]
-        return json_response(self.service.presets(character_id=character_id, element=element))
+        return self._run(lambda: self.service.presets(character_id=character_id, element=element,
+                                                      revision=_query_revision(query)))
 
     def last_simulate(self, query):
         from .server import json_response
@@ -80,6 +89,13 @@ class DevRunRoutes:
             raise DraftError("seedList 必须是数组")
         baseline_dir = str(body.get("baselineDir") or body.get("baseline_dir") or "default")
         request_id = body.get("requestId") or body.get("request_id")
+        baseline_hash = body.get("baselineDraftHash")
+        if baseline_hash is not None and (not isinstance(baseline_hash, str)
+                                          or not re.fullmatch(r"[0-9a-f]{64}", baseline_hash)):
+            raise DraftError("baselineDraftHash 必须是 SHA-256")
+        baseline_character = body.get("baselineCharacterId")
+        if baseline_character is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", str(baseline_character)):
+            raise DraftError("baselineCharacterId 必须是现有角色 ID")
         return self._run(lambda: self.service.simulate(
             kind,
             subject_id,
@@ -88,6 +104,8 @@ class DevRunRoutes:
             seed_list=seed_list,
             baseline_dir=baseline_dir,
             request_id=str(request_id) if request_id else None,
+            baseline_hash=baseline_hash,
+            baseline_character=str(baseline_character) if baseline_character is not None else None,
             **_binding(body),
         ))
 

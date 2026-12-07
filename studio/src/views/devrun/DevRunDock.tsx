@@ -1,7 +1,8 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
 import { useEffect, useState } from "preact/hooks";
 import {
-  DEFAULT_PRACTICE_QUEST, devrunApi, DevBattlePartySpec, DevRunKind, DevRunPresets,
+  DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevBattleSettings,
+  DevRunKind, DevRunPresets,
   DevRunQuestOption, DevRunStatus, ValidationIssue,
 } from "../../devrunApi";
 import { BattleCard } from "./BattleCard";
@@ -51,11 +52,17 @@ export function DevRunDock({
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey);
+  const [presetError, setPresetError] = useState("");
+  const revision = draftRequestRevision(draftRevision);
+  const presetKey = JSON.stringify([kind, subjectId, characterId, element, kind === "character" && draftRevision]);
+  const [loadedPresetKey, setLoadedPresetKey] = useState("");
+  const candidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
+  const validation = useDevRunValidation(kind, subjectId, draftListenKey, candidate);
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
   const [party, setParty] = useState<DevBattlePartySpec | null>(null);
+  const [settings, setSettings] = useState<DevBattleSettings>({ auto: true, time_limit_sec: 180 });
 
   useEffect(() => {
     devrunApi.status().then(setStatus, () => setStatus(null));
@@ -67,18 +74,22 @@ export function DevRunDock({
   }, [kind, subjectId, initialQuest?.quest_category, initialQuest?.quest_id]);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setPartyMode("default");
-    devrunApi.presets({ characterId, element: element ?? undefined }).then(
+    setPresetError("");
+    devrunApi.presets({ characterId, element: element ?? undefined, revision }, controller.signal).then(
       (res) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setPresets(res);
         setParty(res.defaultParty);
+        setLoadedPresetKey(presetKey);
       },
-      () => { if (active) setPresets(null); },
+      (err: Error) => { if (!controller.signal.aborted) setPresetError(err.message); },
     );
-    return () => { active = false; };
-  }, [kind, subjectId, characterId, element]);
+    return () => controller.abort();
+  }, [presetKey]);
+
+  const currentParty = loadedPresetKey === presetKey ? party : null;
 
   const partyLabel = partyMode === "default"
     ? (kind === "character" ? "当前角色 + 同属性常用队" : "推荐属性常用队")
@@ -95,25 +106,31 @@ export function DevRunDock({
         kind={kind}
         subjectId={subjectId}
         draftRevision={draftRevision}
+        candidate={candidate}
         status={status}
         issueCount={issueCount}
-        presets={presets}
+        presets={loadedPresetKey === presetKey ? presets : null}
+        presetError={presetError}
         selectedQuest={selectedQuest}
         onQuestChange={setSelectedQuest}
         siblingQuests={siblingQuests}
         partyMode={partyMode}
         onPartyModeChange={setPartyMode}
-        party={party}
+        party={currentParty}
         onPartyChange={setParty}
+        settings={settings}
+        onSettingsChange={setSettings}
         currentCharacterId={characterId}
       />
       <BattleCard
         kind={kind}
         subjectId={subjectId}
+        candidate={candidate}
         status={status}
         issueCount={issueCount}
         selectedQuest={selectedQuest}
-        party={party}
+        party={currentParty}
+        settings={settings}
         partyLabel={partyLabel}
       />
       <ExportCard key={`${kind}:${subjectId}:${draftRevision}`} kind={kind} subjectId={subjectId}

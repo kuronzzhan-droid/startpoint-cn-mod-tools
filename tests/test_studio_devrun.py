@@ -438,7 +438,9 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
     _write_fake_player(player, log)
     slots = tmp_path / "slots"
     gate = UnityGateAdapter(slot_dir=slots, slots=1, skip_resource_gate=True)
-    blocker = gate.try_acquire("blocker")
+    unblocked = threading.Event()
+    acquire = gate.try_acquire
+    monkeypatch.setattr(gate, "try_acquire", lambda label: acquire(label) if unblocked.is_set() else None)
     cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player,
                       dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
     app.devrun.service = service = DevRunService(app, config_loader=lambda: cfg,
@@ -459,7 +461,7 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
         assert (Path(job["devDataDir"]) / logical).read_bytes() == b"first"
         assert job["revision"] == 1 and job["draftHash"] == first["draftHash"]
     finally:
-        gate.release(blocker)
+        unblocked.set()
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if service.get_job(job["id"])["status"] in {"completed", "failed"}:
