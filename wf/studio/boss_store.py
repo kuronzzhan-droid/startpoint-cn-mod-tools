@@ -78,7 +78,9 @@ class BossDraftStore(DraftStore):
             raise
 
     def stage_reservations(self, except_quest):
-        used = {"quests": set(), "rewards": set()}
+        from wf.boss.stage_shop import added_product_ids
+
+        used = {"quests": set(), "rewards": set(), "products": set()}
 
         def reserve(quest, request):
             if request["operation"] == "create_stage":
@@ -87,12 +89,16 @@ class BossDraftStore(DraftStore):
             elif request["operation"] == "create_shared":
                 used["quests"].add(quest)
                 used["rewards"].add(str(12_200_000 + int(request["ids"]["event"])))
+            elif request["operation"] == "shop_add":
+                used["products"].add(request["shop"]["productId"])
+            elif request["operation"] == "stage_shop":
+                used["products"].update(added_product_ids(request["spec"]))
 
         def reserve_draft(draft):
             quest = draft.get("characterId")
             for change in draft.get("changes", []):
                 if change.get("kind") == "boss":
-                    for request in change["params"]["requests"][:1]:
+                    for request in change["params"]["requests"]:
                         reserve(quest, request)
 
         def reserve_scene(draft):
@@ -103,6 +109,7 @@ class BossDraftStore(DraftStore):
                 used["quests"].update(tier["quest"] for tier in payload["tiers"])
                 used["rewards"].update(entry["path"][0] for entry in payload["creation"]["tableTargets"]
                                        if entry["logical"] in (SCORE_REWARD, RARE_SCORE_REWARD))
+                used["products"].update(item["id"] for item in payload.get("shops", ()))
 
         for entry in self.characters():
             quest = entry["characterId"]

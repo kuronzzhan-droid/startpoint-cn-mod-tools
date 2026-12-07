@@ -200,6 +200,8 @@ class StageInputs:
     table: Callable[[str], dict]
     server: Callable[..., dict]
     checks: tuple[dict, ...] = ()
+    occupied: Callable[[str, str], bool] | None = None
+    reserved_products: frozenset[str] = frozenset()
 
 
 def server_key_sha256(document, key):

@@ -173,6 +173,8 @@ class BossEditor:
         self._memo_lock = threading.Lock()
 
     def _reservations(self, except_quest):
+        from wf.boss.stage_shop import added_product_ids
+
         quests, nodes = [], []
         products, weapons, enhancement_products = [], [], []
         codes = []
@@ -188,6 +190,8 @@ class BossEditor:
                     quests.append(request["questId"])
                 if request["operation"] == "shop_add":
                     products.append(request["shop"]["productId"])
+                elif request["operation"] == "stage_shop":
+                    products.extend(added_product_ids(request["spec"]))
                 if request["operation"] == "weapon_clone":
                     weapons.append(request["weapon"]["id"])
                     spec = request["weapon"]
@@ -324,8 +328,9 @@ class BossEditor:
                 from wf.boss.stage_activity import latest_activity
                 from wf.boss.stage_draft import StageInputs
                 from wf.boss.stage_encounter import latest_encounter, read_encounter
+                from wf.boss.stage_shop import latest_shop
 
-                if section not in (None, "encounter", "activity"):
+                if section not in (None, "encounter", "activity", "shops"):
                     raise DraftError("stage detail sections are provided by their domain editors")
                 inputs = StageInputs(state.raw, state.readonly_table, state.server)
                 encounter = read_encounter(inputs, allocation, latest_encounter(checks))
@@ -335,8 +340,11 @@ class BossEditor:
                 activity = latest_activity(checks)
                 if section == "activity":
                     return {**response, "section": section, "data": activity}
+                shop = latest_shop(checks) or (activity["shop"] if activity else None)
+                if section == "shops":
+                    return {**response, "section": section, "data": shop}
                 return {**response, "boss": None, "allocation": allocation, "encounter": encounter,
-                        "activity": activity, "changeset": self.store.load(identity)}
+                        "activity": activity, "shop": shop, "changeset": self.store.load(identity)}
             from .boss_dispatch import draft_weapons
             reader = BossReader(StudioSource(state))
             document = reader.show(identity)

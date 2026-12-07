@@ -21,6 +21,7 @@ def replay_stage(base, quest, requests, *, server_dir, reserved, segments=None):
     from wf.boss.stage_draft import StageState, allocate_stage
 
     state = StageState(base, server_dir=server_dir)
+    state.reserved_products = frozenset(reserved.get("products", ()))
     if not requests or requests[0]["operation"] != "create_stage":
         raise ValueError("create_stage must be the first operation in a stage draft")
     create, *operations = requests
@@ -56,9 +57,20 @@ def apply_stage_operation(state, ids, request, checks):
         if exc.name != name:
             raise
         raise ValueError(f"{request['operation']} compiler is pending integration") from exc
-    inputs = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks))
     spec = deepcopy(request["spec"])
     operation = request["operation"]
+    occupied = None
+    if operation == "stage_shop" and (reader := getattr(state.base, "tables", None)) is not None:
+        from functools import lru_cache
+
+        read = lru_cache(maxsize=None)(reader.read)
+
+        def occupied(logical, key):
+            master = read(logical)
+            return master is not None and bool(master.occupied(key))
+
+    inputs = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks), occupied,
+                         getattr(state, "reserved_products", frozenset()))
     if operation in ("stage_practice", "stage_encounter", "stage_shop"):
         from wf.boss.stage_activity import RULE, latest_activity
 
