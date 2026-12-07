@@ -4,11 +4,25 @@ from __future__ import annotations
 import wf_character_requirements as requirements
 import wf_dsl
 import wf_atf
+import wf_ui_derive_gate as gate
 from .deliver_media import read_root, tree
 from .drafts import DraftError, sha256
 from .pixel_workshop import SPECIAL_REQUIRED, decode_family, family_paths, read_family_raw, remap_family
 
 LABELS = {"reuse": "复用母本", "pending": "待替换", "derived": "已派生", "not_applicable": "不适用"}
+
+
+def portrait_texture_sizes(code: str) -> dict[tuple[str, str], tuple[int, int] | None]:
+    """The texture subset of the shared 37-asset matrix, keyed by delivery root and path."""
+    prefix = f"character/{code}/ui/"
+    cutins = {prefix + f"skill_cutin_{form}.atf.deflate" for form in ("0", "1")}
+    return {
+        (_roots(item.logical_path)[0], item.logical_path): gate.OFFICIAL_ICON_SIZES.get(
+            item.logical_path[len(prefix):].rsplit("_", 1)[0])
+        for item in requirements.char_asset_requirements(code)
+        if item.category == "required" and item.logical_path.startswith(prefix)
+        and (item.logical_path.endswith(".png") or item.logical_path in cutins)
+    }
 
 
 def _roots(logical):

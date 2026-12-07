@@ -1,11 +1,11 @@
-// 强化弹射动作工坊：列出可作母本的 PF 动作（CDN / APK 内置）→ 看三档详情 → 新键（实时查重）、属性、
+// 强化弹射动作工坊：列出可作母本的 PF 动作（CDN / 目标内置）→ 看三档详情 → 新键（实时查重）、属性、
 // 统一或逐档缩放、可选特效族映射 → 预检（依赖、表规划、五态检查）→ 写入草稿；下方列出本角色草稿里已有的 PF 键，
 // 供召唤工坊的 wfx_ball_pf_action_<球> 引用。接口：docs/studio/pf-actions.md。
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, CharacterDetail, drafts, onDraftChange, RuleResult } from "../api";
 import { useClientProfile } from "../clientProfile";
 import {
-  PF_EFFECT_TARGET, PF_ELEMENTS, PF_KEY, pfActions, PfCloneRequest, PfCloneResult, PfDetail, PfDraftKey, PfElement, PfLevelDetail, PfList,
+  PF_EFFECT_TARGET, PF_ELEMENTS, PF_KEY, pfActions, PfCloneRequest, PfCloneResult, PfDetail, PfDraftKey, PfElement, PfLevelDetail, PfList, pfSourceLabel,
 } from "../pfApi";
 import { ElementBadge, Notice } from "./common";
 import { InfoTip } from "./Delivery";
@@ -13,7 +13,6 @@ import { RuleList } from "./rules";
 import "./boss/boss.css";
 import "./skillpf.css";
 
-const SOURCE_LABEL: Record<string, string> = { cdn: "CDN", bundled: "APK 内置" };
 const nominal = (v: number | null) => (v === null ? "不可静态求和" : `×${Math.round(v * 1000) / 1000}`);
 
 function termsText(terms: { min?: number; max?: number }[]): string {
@@ -64,7 +63,7 @@ export function PfActionWorkshop({ characterId }: { characterId: string }) {
   else if (detail && !detail.selectable) problems.push("母本不可选");
   if (!PF_KEY.test(newKey)) problems.push("新键只用小写字母开头的 a–z、0–9、_，最长 80");
   else if (newKey === source) problems.push("新键不能和母本键相同");
-  else if (keyCheck?.key === newKey && keyCheck.hit) problems.push(`新键 ${newKey} 已在${SOURCE_LABEL[keyCheck.hit.source] ?? keyCheck.hit.source}里`);
+  else if (keyCheck?.key === newKey && keyCheck.hit) problems.push(`新键 ${newKey} 已在${pfSourceLabel(keyCheck.hit.source)}里`);
   else if (draftKeys?.some((d) => d.key === newKey)) problems.push(`本角色草稿已有 PF 键 ${newKey}（要改请先撤销那一项）`);
   if (!element) problems.push("选一个属性");
   const scales = (perLevel ? scale : [scale[0]]).map(Number);
@@ -213,10 +212,6 @@ function PfPicker({ selected, onPick, profile }: { selected: string; onPick: (ke
       <input class="search small-search" type="search" value={query} placeholder="按键名搜索，如 special"
         onInput={(e) => setQuery((e.target as HTMLInputElement).value)} />
       {error ? <Notice kind="error">母本列表读取失败：{error}</Notice> : null}
-      {list && !list.bundledAvailable ? (
-        <Notice kind="warn">没有可读的目标 APK：只列出当前视图 CDN 里的 PF 动作；knight / fighter / ranged / supporter 等标准动作可能只在 APK 内置表里。
-          内置表查重<strong>未执行</strong>。请在本机 client_apks 配置里为所选目标客户端指定 APK。</Notice>
-      ) : null}
       {list?.warnings.length ? <ul class="small warn-text">{list.warnings.map((w) => <li>{w}</li>)}</ul> : null}
       {!list && !error ? <p class="small muted">正在读取 PF 动作……</p> : null}
       <ul>
@@ -224,7 +219,7 @@ function PfPicker({ selected, onPick, profile }: { selected: string; onPick: (ke
           <li><button type="button" class={"source-option" + (item.key === selected ? " on" : "")} disabled={!item.selectable}
             title={item.error ?? ""} onClick={() => onPick(item.key)}>
             <span class="sp-line"><strong class="mono">{item.key}</strong>
-              <span class="tag">{SOURCE_LABEL[item.source] ?? item.source}</span>
+              <span class="tag">{pfSourceLabel(item.source)}</span>
               {item.type !== item.key ? <span class="small muted">{item.type === "custom" ? "自定义" : item.type}</span> : null}</span>
             {item.selectable ? (
               <span class="sp-line small muted">{item.levels.map((l) => `Lv${l.level} ${nominal(l.nominalMultiplier)}`).join(" · ")}</span>
@@ -271,7 +266,7 @@ function LevelTable({ levels }: { levels: PfLevelDetail[] }) {
 function PfDetailView({ detail }: { detail: PfDetail }) {
   return (
     <section class="boss-block">
-      <h3>母本 <span class="mono">{detail.key}</span> <span class="tag">{SOURCE_LABEL[detail.source] ?? detail.source}</span>
+      <h3>母本 <span class="mono">{detail.key}</span> <span class="tag">{pfSourceLabel(detail.source)}</span>
         <span class="small muted">{detail.type === "custom" ? "自定义类型" : `类型 ${detail.type}`}</span></h3>
       {detail.warnings.length ? <ul class="small warn-text">{detail.warnings.map((w) => <li>{w}</li>)}</ul> : null}
       <LevelTable levels={detail.levels} />
@@ -283,7 +278,7 @@ function PfDetailView({ detail }: { detail: PfDetail }) {
 
 interface KeyCheckState { key: string; hit: { source: string } | null; bundledAvailable: boolean; error?: string }
 
-/** Unified occupancy query: view, target APK and every draft namespace. */
+/** Unified occupancy query: view, target base and every draft namespace. */
 function useKeyCheck(value: string, profile: string | null): KeyCheckState | null {
   const [state, setState] = useState<KeyCheckState | null>(null);
   useEffect(() => {
@@ -304,16 +299,16 @@ function KeyStatus({ value, source, check, draftKeys }: { value: string; source:
   const fresh = check?.key === value ? check : null;
   return (
     <span class="small">
-      {!value ? <span class="muted">必填；输入后查视图与 APK 内置键</span>
+      {!value ? <span class="muted">必填；输入后查视图与目标内置键</span>
         : !PF_KEY.test(value) ? <span class="error-text">格式：小写字母开头，只用 a–z、0–9、_</span>
         : value === source ? <span class="error-text">不能和母本键相同</span>
         : !fresh ? <span class="muted">查询占用……</span>
         : fresh.error ? <span class="error-text">查询失败：{fresh.error}</span>
-        : fresh.hit ? <span class="error-text">已占用：{SOURCE_LABEL[fresh.hit.source] ?? fresh.hit.source} 里已有这个键，后端会拒绝（不覆盖、不自动改名）</span>
+        : fresh.hit ? <span class="error-text">已占用：{pfSourceLabel(fresh.hit.source)} 里已有这个键，后端会拒绝（不覆盖、不自动改名）</span>
         : draftKeys?.some((d) => d.key === value) ? <span class="error-text">本角色草稿已有这个 PF 键</span>
         : <>
-            <span class="state-ok">当前视图没有{fresh.bundledAvailable ? "，APK 内置表也没有" : ""}</span>
-            {fresh.bundledAvailable ? null : <span class="warn-text">；APK 内置表未查（没有可读 APK）</span>}
+            <span class="state-ok">当前视图没有{fresh.bundledAvailable ? "，目标内置表也没有" : ""}</span>
+            {fresh.bundledAvailable ? null : <span class="warn-text">；目标内置表待验证</span>}
             <span class="muted">；其他草稿的预留在预检时检查</span>
           </>}
     </span>
@@ -335,7 +330,7 @@ function PfResultView({ result, title }: { result: PfCloneResult; title: string 
       {result.ok ? (
         <>
           <dl class="kv">
-            <dt>母本 → 新键</dt><dd class="mono">{result.source}（{SOURCE_LABEL[result.sourceKind ?? ""] ?? result.sourceKind}）→ {result.key}</dd>
+            <dt>母本 → 新键</dt><dd class="mono">{result.source}（{pfSourceLabel(result.sourceKind ?? "")}）→ {result.key}</dd>
             <dt>属性</dt><dd>{result.element ? <ElementBadge element={result.element} /> : null} 显式元素码 {result.elementCode}</dd>
             <dt>缩放</dt><dd>{(result.scale ?? []).map((s, i) => `Lv${i + 1} ×${s}`).join(" · ")}</dd>
           </dl>

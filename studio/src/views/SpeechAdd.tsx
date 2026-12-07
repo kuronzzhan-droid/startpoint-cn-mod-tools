@@ -1,24 +1,27 @@
 import { useState } from "preact/hooks";
-import { drafts } from "../api";
+import { drafts, SpeechReplacement, VoiceLine } from "../api";
 import { Notice } from "./common";
 
-export function SpeechAdd({ cid }: { cid: string }) {
-  const [kind, setKind] = useState("0");
-  const [constraint, setConstraint] = useState("2");
-  const [evo, setEvo] = useState("");
-  const [subtitle, setSubtitle] = useState("");
-  const [voice, setVoice] = useState("(None)");
+export function SpeechAdd({ cid, edit }: {
+  cid: string;
+  edit?: { line: VoiceLine; target: SpeechReplacement };
+}) {
+  const [kind, setKind] = useState(edit?.line.kind ?? "0");
+  const [constraint, setConstraint] = useState(edit?.line.constraint ?? "2");
+  const [evo, setEvo] = useState(edit?.line.evoLevel ?? "");
+  const [subtitle, setSubtitle] = useState(edit?.line.subtitle ?? "");
+  const [voice, setVoice] = useState(edit?.line.voice ?? "(None)");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const add = async (e: Event) => {
     e.preventDefault(); setBusy(true); setError(null);
     try {
-      await drafts.addSpeech(cid, [[kind, constraint, evo, subtitle, voice]]);
-      setSubtitle("");
+      await drafts.addSpeech(cid, [[kind, constraint, evo, subtitle, voice]], edit?.target);
+      if (!edit) setSubtitle("");
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
-  return <details class="ability"><summary>新增台词</summary>
+  return <details class="ability"><summary>{edit ? "编辑草稿台词" : "新增台词"}</summary>
     <form onSubmit={add}>
       <div class="toolbar">
         <label>类型<select value={kind} onChange={(e) => {
@@ -37,7 +40,7 @@ export function SpeechAdd({ cid }: { cid: string }) {
       <label class="block">字幕（支持换行）<textarea value={subtitle} required maxLength={8000} onInput={(e) => setSubtitle(e.currentTarget.value)} /></label>
       <p class="hint">主页须覆盖未进化和进化两态，并须有入队及 evo_level=1 的觉醒台词。路径不带 .mp3；新路径登记后在列表上传音频，(None) 为无声字幕。</p>
       {error ? <Notice kind="error">{error}</Notice> : null}
-      <button class="primary" disabled={busy || !drafts.hasToken()}>{busy ? "写入中……" : "追加到草稿"}</button>
+      <button class="primary" disabled={busy || !drafts.hasToken()}>{busy ? "写入中……" : edit ? "保存台词" : "追加到草稿"}</button>
     </form>
   </details>;
 }

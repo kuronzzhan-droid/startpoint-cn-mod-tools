@@ -231,6 +231,17 @@ class PortraitService:
         self.store.write_file(cid, f"sources/portrait_{form}.json", json.dumps(meta).encode("utf-8"))
         return {"file": relative, **meta}
 
+    def uploaded_master(self, cid: str, form: str) -> Image.Image:
+        relative = f"sources/portrait_{form}.png"
+        raw = self.store.read_file(cid, relative)
+        if raw is None:
+            raise DraftError(f"缺少上传立绘：{relative}")
+        from .deliver_media import png
+        try:
+            return png(raw)
+        except DraftError as exc:
+            raise DraftError(f"{relative}：{exc}") from exc
+
     def current_backdrop(self, code: str, form: str) -> tuple[bool, dict | None]:
         """Sample the backdrop of the character's existing square icon.
 
