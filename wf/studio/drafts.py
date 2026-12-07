@@ -7,6 +7,7 @@ whole changeset again on every write, so a half-valid file never lands.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import datetime as _dt
 import hashlib
 import json
@@ -36,6 +37,13 @@ def default_root() -> Path:
 
 def now() -> str:
     return _dt.datetime.now().astimezone().replace(microsecond=0).isoformat()
+
+
+def new_changeset(cid: str, code: str, base_view: str) -> dict:
+    stamp = now()
+    return {"schema": SCHEMA_ID, "characterId": cid, "code": code, "baseView": base_view,
+            "createdAt": stamp, "updatedAt": stamp, "savedAt": None, "revision": 0, "savedRevision": None,
+            "changes": []}
 
 
 def sha256(data: bytes) -> str:
@@ -86,11 +94,41 @@ def validate(value, ref: str | None = None) -> None:
 
 
 class DraftStore:
-    """One directory per character. Thread-safe within a process."""
+    """One directory per character, with atomic changeset writes."""
 
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else default_root()
         self._lock = threading.RLock()
+        self._in_transaction = False
+
+    @contextmanager
+    def transaction(self):
+        """Serialize changeset writers sharing this draft root across processes."""
+        with self._lock:
+            if self._in_transaction:
+                yield
+                return
+            root = self.root.resolve()
+            root.parent.mkdir(parents=True, exist_ok=True)
+            # Keep the lock beside the draft root so a rejected first write
+            # leaves the draft workspace absent. Closing releases the OS lock.
+            anchor = root.with_name(f".{root.name}.changeset.lock")
+            with anchor.open("a+b") as lock:
+                lock.seek(0)
+                try:
+                    if os.name == "nt":
+                        import msvcrt
+                        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(lock, fcntl.LOCK_EX)
+                except OSError as exc:
+                    raise DraftError("草稿写入事务正忙，请重试") from exc
+                self._in_transaction = True
+                try:
+                    yield
+                finally:
+                    self._in_transaction = False
 
     # -- paths ----------------------------------------------------------
     def directory(self, cid: str) -> Path:
@@ -122,18 +160,23 @@ class DraftStore:
             if current.get("code") != code:
                 raise DraftError(f"草稿代码名 {current.get('code')} 与当前视图 {code} 不一致")
             return current
-        stamp = now()
-        return {"schema": SCHEMA_ID, "characterId": cid, "code": code, "baseView": base_view,
-                "createdAt": stamp, "updatedAt": stamp, "savedAt": None, "revision": 0, "savedRevision": None,
-                "changes": []}
+        return new_changeset(cid, code, base_view)
 
     def _write(self, cid: str, changeset: dict) -> None:
         validate(changeset)
+        serialized = json.dumps(changeset, ensure_ascii=False, indent=1)
         directory = self.directory(cid)
+        existed = directory.is_dir()
         directory.mkdir(parents=True, exist_ok=True)
         temporary = directory / "changeset.json.tmp"
-        temporary.write_text(json.dumps(changeset, ensure_ascii=False, indent=1), "utf-8", newline="\n")
-        os.replace(temporary, directory / "changeset.json")
+        try:
+            temporary.write_text(serialized, "utf-8", newline="\n")
+            os.replace(temporary, directory / "changeset.json")
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            if not existed and not any(directory.iterdir()):
+                directory.rmdir()
+            raise
 
     def write_file(self, cid: str, relative: str, data: bytes) -> Path:
         target = self.resolve(cid, relative)
@@ -154,7 +197,7 @@ class DraftStore:
     def put_change(self, cid: str, code: str, base_view: str, change: dict) -> dict:
         """Add ``change`` (replacing an earlier change with the same target)."""
         validate(change, "change")
-        with self._lock:
+        with self.transaction():
             changeset = self.load_or_new(cid, code, base_view)
             kept, dropped = [], []
             for item in changeset["changes"]:
@@ -174,7 +217,7 @@ class DraftStore:
         """
         for change in changes:
             validate(change, "change")
-        with self._lock:
+        with self.transaction():
             changeset = self.load_or_new(cid, code, base_view)
             kept, dropped = [], []
             for item in changeset["changes"]:
@@ -186,14 +229,14 @@ class DraftStore:
             return changeset, dropped
 
     def prune(self, cid: str, dropped: list[dict]) -> None:
-        with self._lock:
+        with self.transaction():
             changeset = self.load(cid)
             if changeset is not None:
                 self._prune(cid, changeset, dropped)
 
     def restore(self, cid: str, changeset: dict | None) -> None:
         """Put back a changeset read earlier (rollback); None removes the changeset file."""
-        with self._lock:
+        with self.transaction():
             if changeset is None:
                 path = self.directory(cid) / "changeset.json"
                 if path.is_file():
@@ -202,7 +245,7 @@ class DraftStore:
                 self._write(cid, changeset)
 
     def revert(self, cid: str, change_id: str, *, speech_baseline: set[str] | None = None) -> dict:
-        with self._lock:
+        with self.transaction():
             changeset = self.load(cid)
             if changeset is None:
                 raise DraftError("这个角色没有草稿")
@@ -241,28 +284,39 @@ class DraftStore:
 
     def save(self, cid: str) -> dict:
         """「保存」动作：整体 schema 校验 + 逐文件哈希复核，通过才记 savedAt。"""
-        with self._lock:
+        with self.transaction():
             changeset = self.load(cid)
             if changeset is None:
                 raise DraftError("这个角色没有草稿，没有可保存的改动")
-            problems = verify(self, cid, changeset)
-            if problems:
-                raise DraftError("保存前复核失败：" + "；".join(problems[:6]))
-            changeset["savedAt"] = now()
-            changeset["savedRevision"] = changeset["revision"]
-            self._write(cid, changeset)
-            return changeset
+            if "characterCreate" in changeset:
+                raise DraftError("正式角色草稿须使用身份复核保存入口")
+            return self._save_checked(cid, changeset)
+
+    def _save_checked(self, cid: str, changeset: dict) -> dict:
+        problems = verify(self, cid, changeset)
+        if problems:
+            raise DraftError("保存前复核失败：" + "；".join(problems[:6]))
+        changeset["savedAt"] = now()
+        changeset["savedRevision"] = changeset["revision"]
+        self._write(cid, changeset)
+        return changeset
 
     def create(self, cid: str, changeset: dict) -> dict:
         """新建一份空草稿（草稿角色用）；已存在就拒绝。"""
-        with self._lock:
+        if "characterCreate" in changeset:
+            raise DraftError("正式角色草稿须使用身份复核保存入口")
+        with self.transaction():
             if self.load(cid) is not None:
                 raise DraftError(f"草稿 {cid} 已存在")
+            if "scratch" in changeset and any(
+                "characterCreate" in item and item["code"] == changeset["code"] for item in self.characters()
+            ):
+                raise DraftError(f"代码名已被正式角色草稿占用：{changeset['code']}")
             self._write(cid, changeset)
             return changeset
 
     def update_scratch(self, cid: str, meta: dict) -> dict:
-        with self._lock:
+        with self.transaction():
             changeset = self.load(cid)
             if changeset is None or "scratch" not in changeset:
                 raise DraftError(f"没有草稿角色 {cid}")
@@ -284,13 +338,18 @@ class DraftStore:
                                 "updatedAt": changeset["updatedAt"], "savedAt": changeset["savedAt"]}
                         if "scratch" in changeset:
                             item["scratch"] = changeset["scratch"]
+                        if "characterCreate" in changeset:
+                            item["characterCreate"] = changeset["characterCreate"]
                         result.append(item)
         return result
 
     def discard_all(self, cid: str) -> None:
-        directory = self.directory(cid)
-        if directory.is_dir():
-            shutil.rmtree(directory)
+        with self.transaction():
+            directory = self.directory(cid)
+            if not directory.resolve().is_relative_to(self.root.resolve()):
+                raise DraftError("草稿路径越界")
+            if directory.is_dir():
+                shutil.rmtree(directory)
 
 
 def _param_files(change: dict):
@@ -323,10 +382,14 @@ def verify(store: DraftStore, cid: str, changeset: dict) -> list[str]:
 
 def status(changeset: dict | None) -> dict:
     """Codex 三栏里的「保存状态」一栏。"""
-    if not changeset or not changeset["changes"]:
+    if not changeset or (not changeset["changes"] and "characterCreate" not in changeset):
         return {"state": "clean", "label": "无草稿改动", "changes": 0}
     count = len(changeset["changes"])
     saved = changeset.get("savedAt")
+    if count == 0:
+        if changeset.get("savedRevision") == changeset["revision"]:
+            return {"state": "saved", "label": "正式角色身份 · 已保存", "changes": 0, "savedAt": saved}
+        return {"state": "dirty", "label": "正式角色草稿 · 未保存", "changes": 0, "savedAt": saved}
     if changeset.get("savedRevision") == changeset.get("revision"):
         return {"state": "saved", "label": f"草稿 {count} 项 · 已保存", "changes": count, "savedAt": saved}
     return {"state": "dirty", "label": f"草稿 {count} 项 · 未保存", "changes": count, "savedAt": saved}

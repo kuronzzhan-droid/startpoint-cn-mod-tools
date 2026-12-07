@@ -69,7 +69,7 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
         raise DraftError("不支持 rarity 字段：星级必须继承母本，尚未完成星级相关表与资产的全联动")
     validate(request, "characterCloneRequest")
     spec = {**request, "skill": request.get("skill", "copy")}
-    with ops.store._lock:
+    with (ops.store._lock if preview else ops.store.transaction()):
         _vacant(ops, spec, server_dir)
         client, tables, nodes = build_tables(ops.source, spec)
         from .ids import check_id

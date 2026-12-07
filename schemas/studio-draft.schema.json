@@ -13,6 +13,7 @@
     "code": {"$ref": "#/$defs/code"},
     "reservations": {"$ref": "#/$defs/reservations"},
     "scratch": {"$ref": "#/$defs/scratchMeta"},
+    "characterCreate": {"$ref": "#/$defs/characterPrivateClaims"},
     "baseView": {"type": "string", "pattern": "^1\\.4\\.[0-9]+$", "description": "草稿基于的视图资源版本"},
     "createdAt": {"$ref": "#/$defs/timestamp"},
     "updatedAt": {"$ref": "#/$defs/timestamp"},
@@ -27,9 +28,45 @@
     "if": {"required": ["subjectKind"], "properties": {"subjectKind": {"const": "boss"}}},
     "then": {"properties": {"characterId": {"$ref": "#/$defs/bossId"}}},
     "else": {"properties": {"characterId": {"anyOf": [{"$ref": "#/$defs/characterId"}, {"$ref": "#/$defs/scratchId"}]}}}
+  }, {
+    "if": {"required": ["characterCreate"]},
+    "then": {
+      "not": {"required": ["scratch"]},
+      "properties": {
+        "subjectKind": {"const": "character"},
+        "characterId": {"pattern": "^[1-9][0-9]{0,8}$"},
+        "code": {"maxLength": 126},
+        "revision": {"minimum": 1},
+        "changes": {"items": {"properties": {"kind": {"not": {"enum": ["character_clone", "boss", "weapon"]}}}}}
+      }
+    }
   }],
   "$defs": {
     "reservations": {"type": "object", "additionalProperties": false, "properties": {"character": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "multiball": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "weapon": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "soul_item": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "unique_condition": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "string_id": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "mana_node": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "enhancement_shop": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "soul": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "unique": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "stringcode": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}, "power_flip_action": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/pfActionKey"}}, "action_skill": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/skillTemplateKey"}}, "enhancement_category": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[1-9][0-9]*$"}}, "exchange_category": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[1-9][0-9]*$"}}, "exchange_product": {"type": "array", "uniqueItems": true, "items": {"type": "string", "pattern": "^[1-9][0-9]*$"}}}},
+    "characterStringIds": {
+      "type": "array", "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$"}
+    },
+    "characterAssetPaths": {
+      "type": "array", "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^(character|battle)/[a-z0-9_]+(/[A-Za-z0-9_.$\\-]+)+$"}
+    },
+    "characterPrivateClaims": {
+      "type": "object", "additionalProperties": false, "required": ["stringIds", "assetPaths"],
+      "properties": {
+        "stringIds": {"$ref": "#/$defs/characterStringIds"},
+        "assetPaths": {"$ref": "#/$defs/characterAssetPaths"}
+      }
+    },
+    "characterCreateRequest": {
+      "type": "object", "additionalProperties": false, "required": ["characterId", "code"],
+      "properties": {
+        "characterId": {"$ref": "#/$defs/characterId"},
+        "code": {"$ref": "#/$defs/code", "maxLength": 126},
+        "stringIds": {"$ref": "#/$defs/characterStringIds"},
+        "assetPaths": {"$ref": "#/$defs/characterAssetPaths"}
+      }
+    },
     "summonCloneRequest": {
       "type": "object", "additionalProperties": false, "required": ["template"],
       "description": "在角色草稿里从角色或现有 multiball 克隆协力角色；只生成数据行，召唤动作由技能模板另行接入。",
