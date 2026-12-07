@@ -129,13 +129,13 @@ def import_from_sources(cfg: CorridorConfig, previous: dict | None = None, *,
 
 
 # ---------------------------------------------------------------- ids
-def next_id(prefix: str, workspace: dict) -> str:
+def next_id(prefix: str, workspace: dict, additional_ids=()) -> str:
     pattern = RELIC_ID if prefix == "r" else EVENT_ID
     life = workspace["lifecycle"]
     pool = ([r.get("relic_id") for r in workspace["data"]["relics"]] + life["reserved_relic_ids"]) if prefix == "r" else \
         ([e.get("event_id") for e in workspace["data"]["events"]] + life["reserved_event_ids"])
     pool += [t["id"] for t in life["tombstones"] if t["kind"] == ("relic" if prefix == "r" else "event")]
-    numbers = [int(m.group(1)) for v in pool if isinstance(v, str) and (m := pattern.match(v))]
+    numbers = [int(m.group(1)) for v in (*pool, *additional_ids) if isinstance(v, str) and (m := pattern.match(v))]
     return f"{prefix}{(max(numbers) + 1 if numbers else 1):03d}"
 
 

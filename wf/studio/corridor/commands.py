@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import copy
 
-from . import jsonio, rulesfields, sr006
+from . import event_content, event_legacy, jsonio, rulesfields, sr006
+from .locales_projection import reorder_legacy_options
 from .effects import BUILTIN_RELIC_ALIASES, COMBAT_UNITS, EVENT_EFFECT_TYPES, RARITIES, RELIC_KINDS, templates
 from .workspace import (event_keys, new_option_id, next_id, option_key, relic_keys, remove_locale_keys,
                         replace_option_keys, set_locale)
@@ -579,7 +580,8 @@ def cmd_event_create(b: Batch, cmd):
         tpl = next((t for t in templates()["events"] if t["id"] == cmd["template"]), None)
         if tpl is None:
             raise CommandError(f"没有事件模板 {cmd['template']}")
-    eid = next_id("e", b.ws)
+    modern = event_content.records(b.data.get("effective_inputs", {}))
+    eid = next_id("e", b.ws, (row[-1].get("event_id") for row in modern))
     title_key, text_key = event_keys(eid)
     zh_title, zh_text = (tpl or {}).get("zh", ("新事件", "事件叙述正文。"))
     ev = {"event_id": eid, "title": cmd.get("title") or zh_title, "text": cmd.get("text") or zh_text, "options": []}
@@ -705,9 +707,15 @@ def cmd_option_move(b: Batch, cmd):
         raise CommandError("目标位置越界")
     texts = _option_texts(b, ev)
     ids = b.policy["event_option_ids"][ev["event_id"]]
+    previous_ids = ids.copy()
     for seq in (ev["options"], texts, ids):
         seq.insert(to, seq.pop(i))
-    _relabel(b, ev, texts)
+    try:
+        b.data["locales"] = reorder_legacy_options(b.data["locales"], ev["event_id"], previous_ids, ids)
+    except ValueError as exc:
+        raise CommandError(str(exc)) from None
+    for index, option in enumerate(ev["options"]):
+        option.update(label_key=option_key(ev["event_id"], index), label=texts[index]["zh"])
     return {"event_id": ev["event_id"], "option_id": oid, "to": to}
 
 
@@ -787,7 +795,16 @@ def cmd_sr006(batch, command):
         raise CommandError(str(exc)) from None
 
 
+def cmd_event_story(batch, command):
+    try:
+        return event_content.apply(batch.ws, command)
+    except event_content.EditError as exc:
+        raise CommandError(str(exc)) from None
+
+
 HANDLERS = {
+    "event.story.create": cmd_event_story,
+    "event.story.update": cmd_event_story,
     "sr006.create": cmd_sr006,
     "sr006.update": cmd_sr006,
     "sr006.capacity": cmd_sr006,
@@ -821,11 +838,20 @@ def apply(workspace: dict, commands: list, master) -> tuple[dict, list[dict]]:
     if len(commands) > 500:
         raise CommandError("一次最多 500 条命令")
     batch = Batch(workspace, master)
+    legacy_events = {}
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, dict) or cmd.get("op") not in HANDLERS:
             raise CommandError(f"第 {i + 1} 条：未知命令 {cmd.get('op') if isinstance(cmd, dict) else cmd!r}")
         try:
-            batch.results.append({"op": cmd["op"], **(HANDLERS[cmd["op"]](batch, cmd) or {})})
+            result = HANDLERS[cmd["op"]](batch, cmd) or {}
+            batch.results.append({"op": cmd["op"], **result})
+            if cmd["op"].startswith("event.") and not cmd["op"].startswith("event.story.") and result.get("event_id"):
+                legacy_events[result["event_id"]] = None
         except CommandError as exc:
             raise CommandError(f"第 {i + 1} 条（{cmd['op']}）：{exc}") from None
+    try:
+        if legacy_events:
+            event_legacy.project_legacy(workspace, batch.ws, legacy_events)
+    except event_content.EditError as exc:
+        raise CommandError(str(exc)) from None
     return batch.ws, batch.results

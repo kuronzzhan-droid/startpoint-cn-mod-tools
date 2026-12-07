@@ -11,7 +11,7 @@ import json
 import re
 from functools import lru_cache
 
-from . import catalog, effects as fx, encounters as enc, jsonio, servercheck, sr006
+from . import catalog, effects as fx, encounters as enc, event_content, jsonio, servercheck, sr006
 from .layout import RuleTarget
 from .source_map import RuleSourceError, capability_gaps, check_workspace_target, load_rule_target
 from .workspace import SCHEMA_PATH, event_keys, option_key, relic_keys
@@ -382,6 +382,7 @@ def _target_checks(findings, workspace, rule_target):
         for pointer, fields, reason in capability_gaps(workspace, target):
             findings.add("B-014", pointer, reason, entity_type="source_field", related=fields)
         findings.items.extend(sr006.findings(workspace, target.data))
+        event_content.findings(workspace, target.data, findings)
     except RuleSourceError as exc:
         findings.add("B-013", exc.pointer, str(exc), entity_type="source", related=(exc.code,))
 

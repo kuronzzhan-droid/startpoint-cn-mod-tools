@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
-import { corridor, EventEntry, Json, Tombstone } from "../../corridorApi";
+import { corridor, EventEntry, Json } from "../../corridorApi";
 import { Notice } from "../common";
+import { EventStoryEditor } from "./EventStoryEditor";
 import { EventEffectsEditor, FindingList, RequiresEditor, Tag, useCorridor } from "./widgets";
 
 interface OptDraft { option_id: string; label: string; label_en: string; effects: Record<string, Json>[]; requires: Record<string, number> | null }
@@ -16,20 +17,25 @@ function draftOf(e: EventEntry): Draft {
 }
 
 export function EventsPage({ id }: { id?: string }) {
-  const { run, tick, registry, setError } = useCorridor();
-  const [data, setData] = useState<{ events: EventEntry[]; tombstones: Tombstone[] } | null>(null);
+  const { run, tick, registry, setError, revision, busy } = useCorridor();
+  const [data, setData] = useState<Awaited<ReturnType<typeof corridor.events>> | null>(null);
+  const [showStories, setShowStories] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [template, setTemplate] = useState("gold_or_leave");
   useEffect(() => { corridor.events().then(setData, (e: Error) => setError(e.message)); }, [tick]);
   const current = data?.events.find((e) => e.event.event_id === id) ?? null;
   useEffect(() => { setDraft(current ? draftOf(current) : null); }, [current ? JSON.stringify(current) : "", id]);
   if (!data || !registry) return <div class="loading">读取事件…</div>;
+  if (showStories && data.stories.length) return <>
+    <div class="cor-toolbar"><button onClick={() => setShowStories(false)}>旧版事件</button></div>
+    <EventStoryEditor data={data} />
+  </>;
   const go = (eid: string) => { location.hash = `#/corridor/events/${encodeURIComponent(eid)}`; };
   const eid = current ? String(current.event.event_id) : "";
   const base = current ? draftOf(current) : null;
   const dirty = !!(draft && base && JSON.stringify(draft) !== JSON.stringify(base));
   const save = async () => {
-    if (!draft || !base) return;
+    if (!draft || !base || revision !== data.revision) return;
     const commands: Record<string, Json>[] = [];
     const ev: Record<string, Json> = { op: "event.update", event_id: eid };
     for (const k of ["title", "text", "title_en", "text_en"] as const) if (draft[k] !== base[k]) ev[k] = draft[k];
@@ -56,6 +62,10 @@ export function EventsPage({ id }: { id?: string }) {
     run([cmd], label);
   };
   return (
+    <>
+    {data.stories.length ? <div class="cor-toolbar"><button onClick={() => {
+      if (!dirty || window.confirm("离开未保存的事件编辑？")) setShowStories(true);
+    }}>故事事件</button></div> : null}
     <div class="cor-split">
       <div>
         <div class="cor-toolbar" style="margin-bottom:8px">
@@ -110,6 +120,13 @@ export function EventsPage({ id }: { id?: string }) {
                   if (v) policy.notes = v; else delete policy.notes;
                   setDraft({ ...draft, policy });
                 }} />
+                <label>抽取权重倍率 <input type="number" min="0" max="100" step="any"
+                  value={String(draft.policy.weight_multiplier ?? "")} onInput={(e) => {
+                    const policy = { ...draft.policy };
+                    if (e.currentTarget.value === "") delete policy.weight_multiplier;
+                    else policy.weight_multiplier = e.currentTarget.valueAsNumber;
+                    setDraft({ ...draft, policy });
+                  }} /></label>
               </div>
             </div>
             {draft.options.map((o, i) => (
@@ -133,7 +150,7 @@ export function EventsPage({ id }: { id?: string }) {
               </div>
             ))}
             <div class="cor-toolbar" style="margin-top:10px">
-              <button class="primary" disabled={!dirty} onClick={save}>保存</button>
+              <button class="primary" disabled={!dirty || busy || revision !== data.revision} onClick={save}>保存</button>
               <button disabled={!dirty} onClick={() => setDraft(base)}>撤销未保存</button>
               <button disabled={draft.options.length >= 6} title="服务端只接受 1..6 个选项"
                 onClick={() => structural({ op: "event.option.add", event_id: eid, label: "新选项", effects: [{ type: "leave" }] }, "新增选项")}>＋ 选项</button>
@@ -154,5 +171,6 @@ export function EventsPage({ id }: { id?: string }) {
         )}
       </div>
     </div>
+    </>
   );
 }

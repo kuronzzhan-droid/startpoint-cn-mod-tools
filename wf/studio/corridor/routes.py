@@ -5,7 +5,7 @@ import json
 import re
 import threading
 
-from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, release, rulesfields, sr006
+from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, event_content, jsonio, release, rulesfields, sr006
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
 from .source_map import RuleSourceError, capability_gaps, check_workspace_target, field_matrix, load_rule_target
 from .store import ConflictError, CorridorStore, StoreError
@@ -245,21 +245,21 @@ class CorridorService:
                           "extract_soul_price": (rules.get("shop") or {}).get("extract_soul_price"),
                           "elite_soul_chance": (rules.get("rewards") or {}).get("elite_soul_chance")}}
 
-    def _sr006_target(self, ws):
+    def _checked_target(self, ws):
         try:
             if self._rule_target is None:
-                raise sr006.EditError("请先导入 SR-006 审定规则输入锁")
+                raise RuleSourceError("missing_target", "请先导入审定规则输入锁")
             target = load_rule_target(self._rule_target)
             check_workspace_target(ws, target)
             return target
-        except (RuleSourceError, sr006.EditError) as exc:
+        except RuleSourceError as exc:
             raise StoreError(str(exc)) from None
 
     def get_sr006(self, query):
         ws = self.workspace()
         if "rule_target" not in ws["source"]:
             return {"revision": ws["revision"], "available": False}
-        target = self._sr006_target(ws)
+        target = self._checked_target(ws)
         if not {"relics_v6", "effects_v6"} <= target.data.keys():
             return {"revision": ws["revision"], "available": False}
         matrix = [row for row in field_matrix(target) if row["role"] in ("relics_v6", "effects_v6", "locales")]
@@ -319,6 +319,12 @@ class CorridorService:
                         "policy": ws["policy"]["events"].get(eid, {}),
                         "findings": [x for x in result["findings"] if x.get("entity_type") == "event" and x.get("entity_id") == eid]})
         return {"revision": ws["revision"], "events": out,
+                "stories": event_content.view(ws),
+                "references": list(event_content.references(data.get("effective_inputs", {})).values()),
+                "option_refs": ws["policy"].get(event_content.REFS, {}),
+                "story_findings": [x for x in result["findings"] if x.get("entity_type") == "event_story"
+                                   or x["pointer"].startswith(tuple(f"/data/effective_inputs/{role}/"
+                                       for role in (*event_content.CATALOGS, *event_content.CATALOGS.values())))],
                 "tombstones": [t for t in ws["lifecycle"]["tombstones"] if t["kind"] in ("event", "event_option")]}
 
     def encounters(self, query):
@@ -528,9 +534,12 @@ class CorridorService:
                 raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}，请求基于 {expected}），请刷新后重做")
             commands = body.get("commands")
             if isinstance(commands, list) and any(isinstance(c, dict) and
-                                                  c.get("op") in ("sr006.create", "sr006.update", "sr006.capacity")
+                                                  (c.get("op") in ("sr006.create", "sr006.update", "sr006.capacity",
+                                                                   "event.story.create", "event.story.update")
+                                                   or "rule_target" in ws["source"]
+                                                   and str(c.get("op")).startswith("event."))
                                                   for c in commands):
-                self._sr006_target(ws)
+                self._checked_target(ws)
             try:
                 new, results = cmds.apply(ws, commands, self.master())
             except cmds.CommandError as exc:

@@ -3296,6 +3296,15 @@
           },
           "additionalProperties": false
         },
+        "event_option_refs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
         "event_option_ids": {
           "type": "object",
           "patternProperties": {

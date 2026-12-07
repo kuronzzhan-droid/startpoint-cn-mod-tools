@@ -97,7 +97,9 @@ export const corridor = {
   weapons: (q: string) => get<PoolPage>("/api/corridor/weapons?" + q),
   souls: (q: string) => get<PoolPage>("/api/corridor/souls?" + q),
   relics: () => get<{ revision: number; relics: RelicEntry[]; tombstones: Tombstone[] }>("/api/corridor/relics"),
-  events: () => get<{ revision: number; events: EventEntry[]; tombstones: Tombstone[] }>("/api/corridor/events"),
+  events: () => get<import("./views/corridor/EventStoryEditor").StoryData & {
+    events: EventEntry[]; tombstones: Tombstone[];
+  }>("/api/corridor/events"),
   encounters: () => get<EncounterPage>("/api/corridor/encounters"),
   locales: (q: string) => get<{ revision: number; count: number; items: LocaleRow[]; totals: Record<string, number> }>("/api/corridor/locales?" + q),
   rules: () => get<{ revision: number; fields: RuleField[]; groups: Record<string, string>; rules: Json }>("/api/corridor/rules"),
