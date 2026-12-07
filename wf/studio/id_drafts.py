@@ -36,7 +36,7 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
         add("action_skill", draft["code"], owner, "draft", origin)
         for identity in character_string_ids(draft):
             add("string_id", identity, owner, "draft", origin)
-    operations = []
+    operations, formal_operations = [], []
     for change in draft.get("changes", []):
         if not isinstance(change, dict) or not isinstance(change.get("params", {}), dict):
             raise DraftError(f"草稿 change / params 必须是对象: {origin}")
@@ -85,6 +85,11 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
             text = req.get("text", {})
             if not isinstance(text, dict):
                 raise DraftError(f"草稿 text 必须是对象: {origin}")
+            if "characterCreate" in draft and change["kind"] == "ability_edit" and "rankText" in params:
+                # C06 records private strings explicitly. Shared references in the rows
+                # participate in readback without becoming private claims of this draft.
+                formal_operations.extend(req.get("operations", []))
+                continue
             for section in ("custom_ability_string", "desc_override"):
                 for key in text.get(section, {}):
                     add("string_id", str(key), owner, "draft", origin)
@@ -92,6 +97,9 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
     from .id_requests import ability_ids
     for kind, identity in ability_ids(operations, source, table_rows):
         add(kind, identity, owner, "draft", origin)
+    for kind, identity in ability_ids(formal_operations, source, table_rows):
+        if kind != "string_id":
+            add(kind, identity, owner, "draft", origin)
 
 
 def _table_payload(payload, item):

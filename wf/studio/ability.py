@@ -27,6 +27,8 @@ def _replay_into(state, cid, requests, inputs):
     server_dir, server_text, server_rank = inputs["server_dir"], inputs["server_text"], inputs["server_rank"]
     for request in requests:
         validate(request, "abilityRequest")
+        if "shared_strings" in request:
+            raise ValueError("shared_strings requires a formal character draft")
         operations = request.get("operations", [])
         # Text operations still check their key, owner, tier and row assertions.
         for op in operations:
@@ -116,6 +118,8 @@ def _identity(source, cid, changeset):
 def compile_ability_operations(source, store, changeset, server_dir=None):
     """Compile asserted draft requests; returns no filesystem paths or writes."""
     validate(changeset)
+    if "characterCreate" in changeset:
+        raise ValueError("formal character drafts use compile_character_abilities")
     _identity(source, changeset["characterId"], changeset)
     requests = _requests(changeset)
     if not requests:
@@ -138,6 +142,38 @@ def _describe_leaf(table, leaf):
         rows = split_leaf(leaf, table)
         hit = _DESCRIBED.put((table, leaf), (len(rows), tuple(describe(row, table) or "" for row in rows)))
     return hit
+
+
+def describe_state(state, cid):
+    character = state.character(cid)
+    owners = owner_index(state)
+    groups = [("ability", key, slot) for slot, key in enumerate(character[19:25], 1) if key]
+    groups += [("leader_ability", character[17], 0), ("action_skill", character[8], 0)]
+    entries = []
+    for table, key, slot in groups:
+        if key in {"", "(None)"}:
+            continue
+        node = state.table(TABLES[table]).get(key)
+        if node is None:
+            continue
+        levels = node if table == "action_skill" else {None: node}
+        for level, leaf in levels.items():
+            rows = split_leaf(leaf, table)
+            entries.append({"table": table, "key": key, "slot": slot, "level": level,
+                            "rows": rows, "owners": sorted(owners[table].get(key, set())),
+                            "descriptions": [describe(row, table) for row in rows]})
+    # wf text asserts the leader name against character_text c10 (character c18 is synced from it).
+    from wf.text.model import CHARACTER_TEXT, cells
+    try:
+        text_leaf = state.table(CHARACTER_TEXT).get(cid)
+    except (KeyError, FileNotFoundError):
+        text_leaf = None
+    text_row = cells(text_leaf) if isinstance(text_leaf, str) else []
+    slots = {"ability": list(character[19:25]), "leader_ability": character[17],
+             "action_skill": character[8], "leaderName": character[18],
+             "leaderNameText": text_row[10] if len(text_row) > 10 else None}
+    return {"characterId": cid, "entries": entries, "slots": slots,
+            "checks": with_metadata(state.checks, "balance"), "runtime": "未执行"}
 
 
 class AbilityEditor:
@@ -210,6 +246,8 @@ class AbilityEditor:
     def _base(self, cid):
         """(replayed state of the saved draft requests, draft, requests, key); unfinished, never mutated."""
         draft = self.store.load(cid) or {"changes": []}
+        if "characterCreate" in draft:
+            raise DraftError("formal character ability edits use CharacterAbilityEditor")
         from .clone_edit import edit_source
         effective = edit_source(self.source, self.store, draft)
         from .skill_template_compile import template_change
@@ -260,39 +298,8 @@ class AbilityEditor:
             raise DraftError(str(exc)) from exc
 
     def _read(self, cid):
-        try:
-            state, _ = self._state(cid)
-            character = state.character(cid)
-            owners = owner_index(state)
-            groups = [("ability", key, slot) for slot, key in enumerate(character[19:25], 1) if key]
-            groups += [("leader_ability", character[17], 0), ("action_skill", character[8], 0)]
-            entries = []
-            for table, key, slot in groups:
-                if not key:
-                    continue
-                node = state.table(TABLES[table]).get(key)
-                if node is None:
-                    continue
-                levels = node if table == "action_skill" else {None: node}
-                for level, leaf in levels.items():
-                    rows = split_leaf(leaf, table)
-                    entries.append({"table": table, "key": key, "slot": slot, "level": level,
-                                    "rows": rows, "owners": sorted(owners[table].get(key, set())),
-                                    "descriptions": [describe(row, table) for row in rows]})
-            # wf text asserts the leader name against character_text c10 (character c18 is synced from it).
-            from wf.text.model import CHARACTER_TEXT, cells
-            try:
-                text_leaf = state.table(CHARACTER_TEXT).get(cid)
-            except (KeyError, FileNotFoundError):
-                text_leaf = None
-            text_row = cells(text_leaf) if isinstance(text_leaf, str) else []
-            slots = {"ability": list(character[19:25]), "leader_ability": character[17],
-                     "action_skill": character[8], "leaderName": character[18],
-                     "leaderNameText": text_row[10] if len(text_row) > 10 else None}
-            return {"characterId": cid, "entries": entries, "slots": slots,
-                    "checks": with_metadata(state.checks, "balance"), "runtime": "未执行"}
-        except (ValueError, KeyError, OSError, TypeError) as exc:
-            raise DraftError(str(exc)) from exc
+        state, _ = self._state(cid)
+        return describe_state(state, cid)
 
     def apply(self, cid, request):
         try:

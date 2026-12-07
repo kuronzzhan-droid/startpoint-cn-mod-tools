@@ -1,6 +1,8 @@
 """Text and skill tiers cannot bypass wf text or either server mirror."""
 from copy import deepcopy
 import json
+from types import SimpleNamespace
+import zlib
 
 import pytest
 
@@ -9,6 +11,19 @@ from wf.balance.rows import TABLES, join_leaf, split_leaf
 from wf.studio.ability import AbilityEditor, compile_ability_operations
 from wf.studio.drafts import DraftError, DraftStore
 from wf.text.model import CHARACTER, CHARACTER_TEXT, CUSTOM, SERVER_TARGETS
+from wf.dsl.references import DSL_SUFFIX
+from wf.studio import character_create, character_values
+from wf.studio.character_ability import CharacterAbilityEditor, compile_character_abilities
+from wf.studio.character_clone import overlay_source
+from wf.studio.clone_ids import character_claims
+from wf.studio.clone_tables import insert, leaf, rows
+from wf.studio.source import StudioSource
+from wf.text.model import ABILITY, ACTION_SKILL, LEADER, cells, custom_text
+from wf.view.layout import col
+from test_m11_dsl_gate import dsl
+from test_studio_character_create import CID, CODE, SPEC, View
+from test_studio_character_values import ordered, template_row
+from test_m1_balance import valid_row
 from test_studio_ability import Source, full, skill_row
 
 
@@ -146,3 +161,306 @@ def test_new_skill_key_rejects_missing_tier_multiline_and_truncated_row(tmp_path
     with pytest.raises(DraftError, match=match):
         ed.apply("139985", request)
     assert ed.store.load("139985") is None
+
+# Formal-character fixtures use the C01 reservation API and C02's actual row builder.
+
+OLD = "123"
+PRIVATE_STRING = "fixture_invoke_name"
+SHARED_STRING = "fixture_shared_invoke"
+PROGRAM = "battle/action/skill/action/rare5/new_hero$new_hero_1"
+CHILD = "battle/action/skill/action/rare5/new_hero$child"
+
+
+def native_row(table, key, *, awake="0", invoke=None):
+    row = valid_row(key)
+    row[3:5] = [awake, "1" if awake != "0" else ""]
+    if table == "leader_ability":
+        row = row[:1] + row[3:]
+    if invoke is not None:
+        for field, value in zip(("kind", "string_id", "action_path"), ("629", *invoke)):
+            row[col(table, "instant_content", field)] = value
+    return row
+
+
+def attach(table, key, slot, row=None, **extras):
+    operation = {"op": "attach_key", "table": table, "slot": slot, "key": key,
+                 "old_key": "(None)", "column_space": "native", **extras}
+    if row is not None:
+        operation["rows"] = [full(row, "insert_row")]
+    return operation
+
+
+def leader_text(new="Leader title", old=""):
+    return {"character_text": {"10": {"old": old, "new": new}}}
+
+
+def invoke_request(sid=PRIVATE_STRING, path=PROGRAM):
+    return {"operations": [attach("ability", CID + "1", 1,
+                                  native_row("ability", CODE + "_1", invoke=(sid, path)))],
+            "text": {"custom_ability_string": {sid: {"old": None, "new": "Chasing strike"}}}}
+
+
+@pytest.fixture
+def formal(tmp_path, request):
+    donor = template_row(3, 0)
+    donor[17:25] = [OLD, "Donor leader", OLD + "1", "(None)", "(None)", "(None)", "(None)", "(None)"]
+    text = ["Donor", "", "", "", "Strike", "Damage", "Strike+", "Damage", "", "", donor[18], ""]
+    leader_invoke = (SHARED_STRING, PROGRAM) if getattr(request, "param", False) else None
+    source = StudioSource(View({("common", logical): ordered(leaves) for logical, leaves in {
+        CHARACTER: {OLD: leaf([donor])},
+        CHARACTER_TEXT: {OLD: leaf([text])},
+        ABILITY: {OLD + "1": zlib.compress(join_leaf("\r\n", [
+            native_row("ability", "fixture_donor", invoke=(SHARED_STRING, PROGRAM))]).encode(), level=1)},
+        LEADER: {OLD: leaf([native_row("leader_ability", "fixture_leader", invoke=leader_invoke)])},
+        ACTION_SKILL: {"fixture_original": ordered({"1": leaf([skill_row()])})},
+        CUSTOM: {SHARED_STRING: leaf([["Shared strike"]])},
+    }.items()}))
+    server = tmp_path / "server"
+    for i, target in enumerate(SERVER_TARGETS):
+        output = server / target
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text('{"123" : ' + json.dumps([text], indent=i + 1) + '}\n', encoding="utf-8")
+    store = DraftStore(tmp_path / "draft")
+    draft = character_create.save(SimpleNamespace(source=source, store=store), SPEC, server_dir=server)
+
+    row = character_values.build_character_row(
+        donor, identity={"id": CID, "code": CODE, "rarity": 3, "element": 0, "races": ["Human"],
+                         "type": 2, "gender": "Female", "stance": "Supporter"},
+        resources={}, references={"action_skill": CODE})
+    own_text = ["New hero", "", "", "", "Strike", "Damage", "Strike+", "Damage", "", "", "", ""]
+    tiers = {}
+    for level in ("1", "2"):
+        skill = skill_row()
+        skill[0], skill[1], skill[7] = "Strike" + "+" * (int(level) - 1), "Damage", PROGRAM
+        tiers[level] = leaf([skill])
+    additions = {CHARACTER: {CID: leaf([row])}, CHARACTER_TEXT: {CID: leaf([own_text])},
+                 ACTION_SKILL: {CODE: ordered(tiers)}}
+    members = {("common", logical): insert(source.raw(logical), leaves, logical)
+               for logical, leaves in additions.items()}
+    members["common", PROGRAM + DSL_SUFFIX] = dsl(["Command", ["Trace", "safe"]])
+    case = SimpleNamespace(source=source, store=store, server=server, members=members, draft=draft)
+    case.candidate = lambda _: overlay_source(source, members)
+    case.editor = CharacterAbilityEditor(source, store, case.candidate, server_dir=server, rank_text=True)
+    case.compile = lambda current, rank_text=True: compile_character_abilities(
+        source, case.candidate(current), store, current, server_dir=server, rank_text=rank_text)
+    return case
+
+
+def test_formal_six_slots_leader_string_two_mirrors_save_reopen_and_revert(formal):
+    request = invoke_request()
+    request["operations"] += [
+        attach("ability", CID + str(slot), slot, native_row("ability", CODE + "_" + str(slot)))
+        for slot in range(2, 7)]
+    request["operations"].append(attach("leader_ability", CID, 0, native_row("leader_ability", CODE)))
+    request["text"].update(leader_text())
+    request["text"]["desc_override"] = {"desc_override_" + CODE: {"old": None, "new": "Team effect"}}
+    base_mirrors = {target: (formal.server / target).read_bytes() for target in SERVER_TARGETS}
+    initial = formal.compile(formal.draft)
+    preview = formal.editor.preview(CID, request, expected_revision=1)
+    assert preview["serverTargets"] == list(SERVER_TARGETS)
+    assert formal.store.load(CID) == formal.draft
+    applied = formal.editor.apply(CID, request, expected_revision=1)
+    assert len(applied["changeset"]["changes"]) == 1
+    edit = {"operations": [
+        {"op": "set_cells", "table": "ability", "key": CID + "2", "column_space": "native",
+         "row": 0, "row_count": 1, "cells": [
+             {"column": 3, "old": "0", "new": "2"}, {"column": 4, "old": "", "new": "1"}]}],
+        "text": {**leader_text("Revised leader", "Leader title"),
+                 "custom_ability_string": {PRIVATE_STRING: {"old": "Chasing strike", "new": "Follow-up strike"}}}}
+    current = formal.editor.apply(CID, edit, expected_revision=2)["changeset"]
+    saved = formal.editor.save(CID, expected_revision=current["revision"])
+    assert saved["savedRevision"] == saved["revision"] == 3
+    reopened = CharacterAbilityEditor(formal.source, DraftStore(formal.store.root), formal.candidate,
+                                      server_dir=formal.server, rank_text=True)
+    dto = reopened.read(CID)
+    assert dto["slots"]["ability"] == [CID + str(slot) for slot in range(1, 7)]
+    assert dto["slots"]["leader_ability"] == CID
+    assert dto["slots"]["leaderName"] == dto["slots"]["leaderNameText"] == "Revised leader"
+    abilities = {e["slot"]: e["rows"] for e in dto["entries"] if e["table"] == "ability"}
+    assert set(abilities) == set(range(1, 7))
+    assert abilities[2][0][3:5] == ["2", "1"]
+    assert dto["strings"][PRIVATE_STRING] == "Follow-up strike"
+    assert dto["strings"]["desc_override_" + CODE] == "Team effect"
+    assert PRIVATE_STRING in character_claims(saved)["stringIds"]
+
+    compiled = formal.compile(saved)
+    client = compiled["client"]
+    actor = cells(codec.parse_node(client[CHARACTER])[CID])
+    text = cells(codec.parse_node(client[CHARACTER_TEXT])[CID])
+    assert actor[17:19] == [CID, "Revised leader"]
+    assert custom_text(codec.parse_node(client[CUSTOM])[PRIVATE_STRING]) == "Follow-up strike"
+    for logical, new_raw in client.items():
+        old_leaves = rows(formal.source.raw(logical))
+        assert {key: rows(new_raw)[key] for key in old_leaves} == old_leaves
+    for target in SERVER_TARGETS:
+        mirror = compiled["servers"][target]
+        assert json.loads(mirror)[CID] == [text]
+        assert json.loads(mirror)[OLD] == json.loads(base_mirrors[target])[OLD]
+        assert mirror.startswith(base_mirrors[target].rsplit(b"}", 1)[0].rstrip() + b",")
+        assert (formal.server / target).read_bytes() == base_mirrors[target]
+    assert formal.compile(reopened.store.load(CID)) == compiled
+    reverted = reopened.store.revert(CID, current["changes"][0]["id"])
+    assert formal.compile(reverted) == initial
+    assert PRIVATE_STRING not in character_claims(reverted)["stringIds"]
+    assert reopened.read(CID)["slots"]["ability"] == ["(None)"] * 6
+
+
+def test_formal_rank_overlay_stays_sparse(formal):
+    editor = CharacterAbilityEditor(formal.source, formal.store, formal.candidate, server_dir=formal.server)
+    request = {"operations": [attach("leader_ability", CID, 0, native_row("leader_ability", CODE))],
+               "text": leader_text()}
+    draft = editor.apply(CID, request, expected_revision=1)["changeset"]
+    compiled = formal.compile(draft, rank_text=False)
+    assert set(compiled["servers"]) == set(SERVER_TARGETS[:1])
+    with pytest.raises(DraftError, match="rank mirror"):
+        formal.compile(draft, rank_text=True)
+
+
+def test_formal_allows_explicit_shared_references_without_owning_them(formal):
+    request = invoke_request(SHARED_STRING)
+    request.pop("text")
+    request["shared_strings"] = [SHARED_STRING]
+    request["operations"].append(attach("ability", OLD + "1", 2, shared_ok=True))
+    change = formal.editor.apply(CID, request, expected_revision=1)["changeset"]
+    assert SHARED_STRING not in character_claims(change)["stringIds"]
+    assert formal.editor.read(CID)["strings"][SHARED_STRING] == "Shared strike"
+    result = formal.compile(change)
+    assert CUSTOM not in result["client"]
+    assert rows(result["client"][ABILITY])[OLD + "1"] == rows(formal.source.raw(ABILITY))[OLD + "1"]
+
+
+@pytest.mark.parametrize("failure, match", [
+    ("empty key", "slot 1 requires private key"),
+    ("absent shared key", "key does not exist"),
+    ("no opt-in", "select an existing key explicitly"),
+    ("missing string", "InvokeSkill.*custom_ability_string"),
+    ("string collision", "new string key is occupied"),
+    ("missing path", "action_path"),
+    ("missing file", "InvokeSkill.*no_asset"),
+    ("invalid DSL", "InvokeSkill.*ActionDsl"),
+    ("missing child", "InvokeSkill.*child"),
+    ("leader without title", "requires a c18/c10 name assertion"),
+    ("leader without precedent", "leader kind 629 has no native precedent"),
+    ("leader stale name", "old-value assertion.*c18"),
+    ("stale slot", "old-value assertion.*c19"),
+    ("awake flag", "awake_kind"),
+    ("awake level", "awake_level"),
+    ("server ID", "new character text key is occupied"),
+])
+def test_formal_failure_leaves_persisted_revision_untouched(formal, failure, match):
+    request = invoke_request()
+    operation = request["operations"][0]
+    if failure == "empty key":
+        operation["key"] = CID + "2"
+    elif failure in {"absent shared key", "no opt-in"}:
+        operation.pop("rows")
+        operation["key"] = "5421" if failure == "absent shared key" else OLD + "1"
+        operation["shared_ok"] = failure == "absent shared key"
+        request.pop("text")
+    elif failure == "missing string":
+        request.pop("text")
+    elif failure == "string collision":
+        request = invoke_request(SHARED_STRING)
+    elif failure in {"missing path", "missing file"}:
+        request = invoke_request(path="(None)" if failure == "missing path" else PROGRAM + "_no_asset")
+    elif failure == "invalid DSL":
+        from wf.studio.deliver_media import encode_tree
+        formal.members["common", PROGRAM + DSL_SUFFIX] = encode_tree(["Block", []])
+    elif failure == "missing child":
+        formal.members["common", PROGRAM + DSL_SUFFIX] = dsl(["Command", ["Trace", CHILD]])
+    elif failure.startswith("leader"):
+        row = native_row("leader_ability", CODE, invoke=(PRIVATE_STRING, PROGRAM)
+                         if failure == "leader without precedent" else None)
+        request = {"operations": [attach("leader_ability", CID, 0, row)]}
+        if failure != "leader without title":
+            request["text"] = leader_text(old="Wrong" if failure == "leader stale name" else "")
+    elif failure == "stale slot":
+        operation["old_key"] = OLD + "1"
+    elif failure == "awake flag":
+        operation["rows"][0][3]["new"] = "3"
+    elif failure == "awake level":
+        operation["rows"][0][3]["new"] = "1"
+    elif failure == "server ID":
+        path = formal.server / SERVER_TARGETS[1]
+        path.write_text(json.dumps({CID: [["occupied"]]}), encoding="utf-8")
+
+    before = (formal.store.directory(CID) / "changeset.json").read_bytes()
+    with pytest.raises(ValueError, match=match):
+        formal.editor.apply(CID, request, expected_revision=1)
+    assert (formal.store.directory(CID) / "changeset.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("drift", ["mirror", "dsl", "row", "revision", "draft claim", "client key"])
+def test_formal_rechecks_preimages_and_private_claims(formal, drift):
+    if drift == "draft claim":
+        other = {"characterId": "199001", "code": "other", "stringIds": [PRIVATE_STRING]}
+        character_create.save(formal.editor, other, server_dir=formal.server)
+        with pytest.raises(DraftError, match=PRIVATE_STRING):
+            formal.editor.apply(CID, invoke_request(), expected_revision=1)
+        assert formal.store.load(CID) == formal.draft
+        return
+    if drift == "client key":
+        logical = ("common", ABILITY)
+        raw = formal.source.view.files[logical]
+        formal.source.view.files[logical] = insert(raw, {CID + "1": leaf([native_row("ability", "other")])},
+                                                   ABILITY)
+        # The effective source must be refreshed when its immutable base changes.
+        formal.editor.source = StudioSource(View(formal.source.view.files))
+        with pytest.raises(DraftError, match=CID + "1"):
+            formal.editor.apply(CID, invoke_request(), expected_revision=1)
+        assert formal.store.load(CID) == formal.draft
+        return
+    applied = formal.editor.apply(CID, invoke_request(), expected_revision=1)["changeset"]
+    if drift == "mirror":
+        path = formal.server / SERVER_TARGETS[1]
+        path.write_bytes(path.read_bytes() + b"\n")
+    elif drift == "dsl":
+        formal.members["common", PROGRAM + DSL_SUFFIX] = dsl(["Command", ["Trace", "changed"]])
+    elif drift == "row":
+        request = {"operations": [{"op": "set_cells", "table": "ability", "key": CID + "1",
+                                   "column_space": "native", "row": 0, "row_count": 1,
+                                   "cells": [{"column": 3, "old": "2", "new": "1"}]}]}
+        with pytest.raises(ValueError, match="old-value assertion"):
+            formal.editor.apply(CID, request, expected_revision=2)
+    if drift == "revision":
+        with pytest.raises(DraftError):
+            formal.editor.apply(CID, invoke_request(), expected_revision=1)
+    elif drift in {"mirror", "dsl"}:
+        with pytest.raises(ValueError, match="输入已变化"):
+            formal.editor.save(CID, expected_revision=2)
+    assert formal.store.load(CID) == applied
+
+@pytest.mark.parametrize("formal", [True], indirect=True)
+def test_formal_leader_invoke_uses_the_leader_native_columns(formal):
+    base_row = native_row("leader_ability", "fixture_leader", invoke=(SHARED_STRING, PROGRAM))
+    row = native_row("leader_ability", CODE, awake="1", invoke=(PRIVATE_STRING, PROGRAM))
+    request = {"operations": [attach("leader_ability", CID, 0, row)],
+               "text": {**leader_text(), "custom_ability_string": {
+                   PRIVATE_STRING: {"old": None, "new": "Leader strike"}}}}
+    draft = formal.editor.apply(CID, request, expected_revision=1)["changeset"]
+    compiled = formal.compile(draft)
+    actual = cells(codec.parse_node(compiled["client"][LEADER])[CID])
+    assert actual[1:3] == ["1", "1"]
+    assert actual[68:70] == [PRIVATE_STRING, PROGRAM]
+    assert rows(compiled["client"][LEADER])[OLD] == leaf([base_row])
+
+
+def test_formal_explicit_shared_rows_are_read_only(formal):
+    request = {"operations": [attach("ability", OLD + "1", 1, shared_ok=True)]}
+    draft = formal.editor.apply(CID, request, expected_revision=1)["changeset"]
+    request = {"operations": [{"op": "set_cells", "table": "ability", "key": OLD + "1",
+                               "row": 0, "row_count": 1, "column_space": "native",
+                               "cells": [{"column": 3, "old": "0", "new": "1"}]}]}
+    with pytest.raises(DraftError, match="only draft-owned rows"):
+        formal.editor.apply(CID, request, expected_revision=draft["revision"])
+    assert formal.store.load(CID) == draft
+
+
+def test_formal_accepts_server_assets_directory(formal):
+    assets = formal.server / "assets"
+    editor = CharacterAbilityEditor(formal.source, formal.store, formal.candidate,
+                                    server_dir=assets, rank_text=True)
+    draft = editor.apply(CID, invoke_request(), expected_revision=1)["changeset"]
+    result = compile_character_abilities(formal.source, formal.candidate(draft), formal.store, draft,
+                                         server_dir=assets, rank_text=True)
+    assert result == formal.compile(draft)
