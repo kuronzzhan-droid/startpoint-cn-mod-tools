@@ -281,6 +281,13 @@ class CorridorService:
         ws = self.workspace()
         data = ws["data"]
         view = enc.acts_view(data["rules"], data["encounter_pool"])
+        if data.get("sr005") is not None:
+            try:
+                view["theme_matrix"] = enc.theme_encounters(data["sr005"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                view["theme_matrix"] = {
+                    "themes": [], "issues": [{"code": "INVALID_SR005_INPUT", "pointer": "/data/sr005"}],
+                }
         rank = {q: i + 1 for i, q in enumerate(view["ranked"])}
         acts_of = {}
         for a in view["acts"]:
