@@ -36,6 +36,39 @@ def entrances(tables, quest):
     return result
 
 
+def reward_window(table, kind, path, row):
+    """Validate the attached entry and report its effective native JST window."""
+    from .scene_types import AE, parse_jst_datetime
+
+    def window(values, start_col, label):
+        start = parse_jst_datetime(s.cell(values, start_col), label + " start")
+        end = parse_jst_datetime(s.cell(values, start_col + 1) or "(None)",
+                                 label + " end", allow_none=True)
+        if end is not None and end <= start:
+            raise ValueError(f"{label} 开放时间区间为空或倒置")
+        return start, end
+
+    def entrance_row(logical, key):
+        text = s.get_leaf(table(logical), key)
+        parsed = s.parse_rows(text) if isinstance(text, str) else []
+        if len(parsed) != 1:
+            raise ValueError(f"奖励入口缺少原生目录行：{logical}/{'/'.join(key)}")
+        return parsed[0]
+
+    start, end = window(row, 5, kind)
+    if kind == "practice":
+        entrance_row(s.PRACTICE_FOLDER, (row[0],))
+    elif kind in ("advent", "hard_multi"):
+        logical, column = (AE, 24) if kind == "advent" else (s.EVENT, 23)
+        event_start, event_end = window(entrance_row(logical, path[:1]), column, kind + " event")
+        start = max(start, event_start)
+        ends = [value for value in (end, event_end) if value is not None]
+        end = min(ends) if ends else None
+        if end is not None and end <= start:
+            raise ValueError("关卡与活动的可玩时段没有交集")
+    return {"start": start.isoformat(sep=" "), "end": end.isoformat(sep=" ") if end else None}
+
+
 def rewards(tables, quest):
     key = quest["fields"]["score_reward"]
     score, rare, items = [], [], set()

@@ -6,9 +6,11 @@ including absent candidates whose later appearance changes selection.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -108,3 +110,79 @@ def artifact_digest(root):
             # actual selection still reports errors for a required artifact.
             digest.update(f"\0unreadable:{type(exc).__name__}:{exc.errno}\0".encode())
     return digest.hexdigest()
+
+# Scope source evidence to the generated parser actually used by the table.
+_UNITY_MASTER = "Assets/Spike/FullFlow/UiAssemblies/WfFullFlowCore/Generated/pinball/master/generated"
+_UNITY_VALUES = {
+    "ability": "AbilityValues",
+    "leader_ability": "LeaderAbilityValues",
+    "ability_soul": "AbilitySoulValues",
+    "equipment_enhancement_ability": "EquipmentEnhancementAbilityValues",
+}
+_UNITY_BLOCKS = {
+    "instant_content": "InstantAbilityContentMasterValue",
+    "during_content": "CommonAbilityContentMasterValue",
+}
+
+
+@dataclass(frozen=True)
+class UnityKindEvidence:
+    state: str
+    source: str | None = None
+    sha256: str | None = None
+    line: int | None = None
+    method: str | None = None
+    runtime: str = "未执行"
+
+
+class UnityKindSource:
+    """Source-level kind evidence for one Unity tree, with no AIR fallback."""
+
+    def __init__(self, tree):
+        self.tree = tree
+        self._sources = {}
+
+    def _load(self, table):
+        from wf_describe import layout
+
+        source = f"{_UNITY_MASTER}/{_UNITY_VALUES[table]}.cs"
+        raw = (Path(self.tree) / source).read_bytes()
+        content = raw.decode("utf-8-sig")
+        content = re.sub(r"//[^\n]*|/\*.*?\*/", lambda m: "\n" * m[0].count("\n"), content, flags=re.S)
+        blocks = {}
+        for block, value_type in _UNITY_BLOCKS.items():
+            column = layout(table)["blocks"][block]
+            method = f"parseAt{column}"
+            # Require the table constructor to delegate this field to the method.
+            call = rf'"{block}",\s+[^,\n]+\.@{method}\(@param1\)'
+            declaration = rf"(?m)^public static [\w.:]+\.{value_type} @{method}\("
+            match = re.search(declaration, content)
+            if match is None or re.search(call, content[:match.start()]) is None:
+                continue
+            start = match.end()
+            end = re.search(r"(?m)^public (?:static |virtual )?", content[start:])
+            body = content[start:start + end.start()] if end else content[start:]
+            selector = rf'(@\w+)\s*=\s*AS3\.ToStringValue\(AS3\.ArrayGet\([^;]+?AS3\.ToInt\({column}d\)\)\)'
+            selected = re.search(selector, body)
+            if selected is None:
+                continue
+            branch = rf'if \(AS3\.Truthy\(\({re.escape(selected[1])} == "([0-9]+)"\)\)\)\s*\{{\s*return ([^;]+);'
+            for case in re.finditer(branch, body):
+                if re.search(rf"\.{value_type}(?:\.@\w+\(|\()", case[2]):
+                    blocks[block, case[1]] = (method, content.count("\n", 0, start + case.start()) + 1)
+        return source, hashlib.sha256(raw).hexdigest(), blocks
+
+    def check(self, table, block, kind):
+        if self.tree is None or table not in _UNITY_VALUES or block not in _UNITY_BLOCKS:
+            return UnityKindEvidence("待验证")
+        if table not in self._sources:
+            try:
+                self._sources[table] = self._load(table)
+            except (OSError, UnicodeError):
+                self._sources[table] = (f"{_UNITY_MASTER}/{_UNITY_VALUES[table]}.cs", None, {})
+        source, digest, blocks = self._sources[table]
+        evidence = blocks.get((block, str(kind)))
+        if evidence is None:
+            return UnityKindEvidence("待验证", source, digest)
+        method, line = evidence
+        return UnityKindEvidence("源码已验证", source, digest, line, method)

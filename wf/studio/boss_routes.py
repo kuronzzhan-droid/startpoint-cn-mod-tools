@@ -17,7 +17,7 @@ ICON_PATH = re.compile(r"^item/[A-Za-z0-9_./-]+$")
 
 class BossDeliveries(DeliverRoutes):
     kind = "boss"
-    name_pattern = re.compile(r"^(?:[0-9]{1,9}|(?:boss_battle|hard_multi|practice)_[0-9_]+)-[0-9.]+-to-[0-9.]+-[0-9]{8}-[0-9]{6}$")
+    name_pattern = re.compile(r"^(?:[0-9]{1,9}|(?:boss_battle|hard_multi|practice|stage)_[0-9_]+)-[0-9.]+-to-[0-9.]+-[0-9]{8}-[0-9]{6}$")
 
     def output_identity(self, cid):
         self.app.ops.store.directory(cid)
@@ -148,12 +148,17 @@ class BossRoutes:
     def save(self, query, body, quest):
         from .drafts import status
         from .server import json_response
-        return json_response({"status": status(self.store.save(quest))})
+        draft = self.editor.save(quest, body.get("expectedRevision"))
+        return json_response({"status": status(draft)})
 
     def revert(self, query, body, quest, change):
         from .drafts import status
         from .server import json_response
-        return json_response({"status": status(self.store.revert(quest, change))})
+        with self.store.write_transaction():
+            if quest.startswith("stage:"):
+                from .boss import _check_revision
+                _check_revision(self.store.load(quest), body.get("expectedRevision"))
+            return json_response({"status": status(self.store.revert(quest, change))})
 
     def routes(self):
         return [
@@ -167,7 +172,7 @@ class BossRoutes:
             ("GET", re.compile(r"^/api/boss/icon\.png$"), self.icon),
             *self.deliveries.routes(),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/timeline-summary$"), self.timeline_summary),
-            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline)$"), self.section),
+            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline|encounter)$"), self.section),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)$"), self.show),
             ("POST", re.compile(r"^/api/boss/drafts$"), self.edit),
             ("POST", re.compile(r"^/api/boss/drafts/(?P<quest>[^/]+)$"), self.edit),

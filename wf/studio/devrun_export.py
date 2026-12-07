@@ -144,7 +144,7 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
         stage = Path(staging)
         base_warnings = []
         if draft.members:
-            with open_unity_base(config) as baseline:
+            with open_unity_base(config, require_export_layers=True) as baseline:
                 files = _client_entries(draft, baseline, stage)
                 if baseline.store is None:
                     base_warnings.append("本次基底未挂载 PC store。归类依据为 bundle 和 supplement。")

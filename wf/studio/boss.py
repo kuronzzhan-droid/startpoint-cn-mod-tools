@@ -25,6 +25,11 @@ class BossRulesRejected(ValueError):
         self.parameters = parameters or {}
 
 
+def _check_revision(draft, expected):
+    if draft is None or type(expected) is not int or draft["revision"] != expected:
+        raise DraftError("副本草稿修订已变更，请重新打开草稿")
+
+
 def _identity(draft, quest, version):
     if draft and (draft.get("subjectKind") != "boss" or draft["characterId"] != quest
                   or draft["code"] != f"boss_{safe_id(quest)}" or draft["baseView"] != version):
@@ -140,11 +145,19 @@ def _replay(source, quest, requests, *, server_dir=None, reserved=(), client_pro
 def compile_boss(source, store, draft, *, server_dir=None, client_profile=None, provides=None):
     validate(draft)
     quest = draft["characterId"]
-    _identity(draft, quest, source.version)
     requests = _requests(draft)
-    reserved = BossEditor(source, store=store, server_dir=server_dir)._reservations(quest)
-    state, _, checks, _ = _replay(source, quest, requests, server_dir=server_dir, reserved=reserved,
-                                client_profile=client_profile, provides=provides)
+    if quest.startswith("stage:"):
+        from .boss_dispatch import replay_stage
+        from wf.boss.stage_draft import stage_base
+        base = stage_base(source)
+        _identity(draft, quest, base.version)
+        state, _, checks, _ = replay_stage(base, quest, requests, server_dir=server_dir,
+                                            reserved=store.stage_reservations(quest))
+    else:
+        _identity(draft, quest, source.version)
+        reserved = BossEditor(source, store=store, server_dir=server_dir)._reservations(quest)
+        state, _, checks, _ = _replay(source, quest, requests, server_dir=server_dir, reserved=reserved,
+                                    client_profile=client_profile, provides=provides)
     state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
     return {"client": state.client, "servers": state.servers,
             "server_before": {key: digest(state.server_original[key]) for key in state.servers},
@@ -171,6 +184,8 @@ class BossEditor:
                 if request["operation"] == "create_shared":
                     quests.append(identifier)
                     nodes.append(request["ids"]["node"])
+                elif request["operation"] == "create_stage":
+                    quests.append(request["questId"])
                 if request["operation"] == "shop_add":
                     products.append(request["shop"]["productId"])
                 if request["operation"] == "weapon_clone":
@@ -196,6 +211,10 @@ class BossEditor:
         if quest == "new":
             return quest
         safe_id(quest)
+        if quest.startswith("stage:"):
+            if not _requests(self.store.load(quest)):
+                raise DraftError(f"stage draft does not exist: {quest}")
+            return quest
         from wf.boss.reader import BossReader
         reader = BossReader(self.source)
         try:
@@ -230,7 +249,36 @@ class BossEditor:
             return selected["id"]
         return canonical
 
+    def _stage_state(self, quest, extra):
+        from .boss_dispatch import apply_stage_operation, replay_stage
+        from wf.boss.stage_draft import stage_base
+
+        if quest != "new":
+            quest = self.canonical(quest)
+        draft = None if quest == "new" else self.store.load(quest)
+        if extra is not None:
+            if quest == "new":
+                validate(extra, "stageCreateRequest")
+            else:
+                validate(extra, "stageOperationRequest")
+                _check_revision(draft, extra["expectedRevision"])
+        base = stage_base(self.source)
+        _identity(draft, quest, base.version)
+        requests = [copy.deepcopy(extra)] if draft is None else _requests(draft)
+        state, identity, checks, ids = replay_stage(base, quest, requests, server_dir=self.server_dir,
+                                                    reserved=self.store.stage_reservations(quest))
+        if draft is not None:
+            state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
+            if extra is not None:
+                operation = copy.deepcopy(extra)
+                apply_stage_operation(state, ids, operation, checks)
+                requests.append(operation)
+        return state, identity, requests, checks, ids
+
     def _state(self, quest, extra=None):
+        operation = (extra or {}).get("operation", "")
+        if quest.startswith("stage:") or operation == "create_stage" or operation.startswith("stage_"):
+            return self._stage_state(quest, extra)
         quest = self.canonical(quest)
         draft = None if quest == "new" else self.store.load(quest)
         _identity(draft, quest, self.source.version)
@@ -249,6 +297,9 @@ class BossEditor:
         return self._cached_read(quest)
 
     def _cached_read(self, quest, section=None):
+        if quest.startswith("stage:"):
+            with self.store.write_transaction():
+                return self._read_current(quest, section)
         from .read_cache import BossReadMemo
         with self._memo_lock:
             if (self._read_memo.source is not self.source or self._read_memo.store is not self.store):
@@ -267,7 +318,20 @@ class BossEditor:
         from wf.boss.reader import BossReader
         from .source import StudioSource
         try:
-            state, identity, requests, checks, _ = self._state(quest)
+            state, identity, requests, checks, allocation = self._state(quest)
+            if identity.startswith("stage:"):
+                from wf.boss.stage_draft import StageInputs
+                from wf.boss.stage_encounter import latest_encounter, read_encounter
+
+                if section not in (None, "encounter"):
+                    raise DraftError("stage detail sections are provided by their domain editors")
+                inputs = StageInputs(state.raw, state.readonly_table, state.server)
+                encounter = read_encounter(inputs, allocation, latest_encounter(checks))
+                response = {"questId": identity, "checks": checks, "runtime": "未执行"}
+                if section == "encounter":
+                    return {**response, "section": section, "data": encounter}
+                return {**response, "boss": None, "allocation": allocation, "encounter": encounter,
+                        "changeset": self.store.load(identity)}
             from .boss_dispatch import draft_weapons
             reader = BossReader(StudioSource(state))
             document = reader.show(identity)
@@ -311,12 +375,23 @@ class BossEditor:
     def inspect(self, quest, section):
         return self._cached_read(quest, section)
 
+    def save(self, quest, expected_revision=None):
+        if not quest.startswith("stage:"):
+            return self.store.save(quest)
+        with self.store.write_transaction():
+            _check_revision(self.store.load(quest), expected_revision)
+            try:
+                self._state(quest)
+            except (ValueError, KeyError, OSError, TypeError) as exc:
+                raise DraftError(str(exc)) from exc
+            return self.store.save(quest)
+
     def apply(self, quest, request):
         try:
             validate(request, "bossRequest")
-            with self.store._lock:
+            with self.store.write_transaction(), self.store._lock:
                 state, identity, requests, checks, allocation = self._state(quest, request)
-                if not state.client:
+                if not state.client and not identity.startswith("stage:"):
                     raise ValueError("boss request produces no changes")
                 change = {"id": new_change_id(), "kind": "boss", "title": "副本草稿",
                           "createdAt": now(), "target": {"quest": identity},
@@ -325,7 +400,9 @@ class BossEditor:
                           "checks": [{"level": "warn" if c.get("category") != "联机风险"
                                       and c["status"] in {"待验证", "问题"} else "info",
                                       "code": c["rule"], "message": c["message"]} for c in checks]}
-                draft = self.store.put_change(identity, f"boss_{safe_id(identity)}", self.source.version, change)
+                draft = self.store.put_change(identity, f"boss_{safe_id(identity)}",
+                                              str(state.version) if identity.startswith("stage:") else self.source.version,
+                                              change)
             return {"ok": True, "questId": identity, "allocation": allocation,
                     "change": change, "changeset": draft, "status": status(draft), "checks": checks,
                     **parameter_report(state), "runtime": "未执行"}
