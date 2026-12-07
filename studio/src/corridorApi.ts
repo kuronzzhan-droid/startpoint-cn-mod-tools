@@ -56,7 +56,23 @@ export interface EncounterEntry {
 }
 export interface ActView { act: number; ranks: [number, number]; quests: string[]; size: number; boss: string | null;
   boss_by_element: Record<string, string | null>; excluded_by_element: Record<string, string[]> }
+export interface ThemeHost {
+  quest_id: number | string; source_quest_id: number | string; element: number;
+  name: string | null; source_ref: string | null; native_background: string | null; native_manifest_hash: string | null;
+  binding_resolved: boolean; resources_verified: boolean | null; coop_certified: boolean | null; pointer: string;
+}
+export interface EncounterTheme {
+  theme_id: string; name: string | null; name_key: string | null; act_slots: number[];
+  solo: boolean; coop: boolean; coop_declared: boolean; endless: boolean;
+  resources_verified: boolean | null; coop_reason: string | null;
+  map_bg: string[]; landmark_atlas: string | null; landmark_prefix: string | null; map_assets_verified: boolean | null;
+  hosts: Record<string, ThemeHost[]>;
+}
+export interface EncounterThemeMatrix {
+  themes: EncounterTheme[]; issues: { code: string; pointer: string }[];
+}
 export interface EncounterPage { revision: number; host: EncounterEntry[]; acts: ActView[]; problems: { act: number; message: string }[];
+  theme_matrix?: EncounterThemeMatrix;
   excluded_rounds: number[]; boss_rounds: number[]; boss_elements: Record<string, Json>; threshold: number }
 export interface RuleField { path: string; label: string; type: string; group: string; value: Json; present: boolean;
   min?: number; max?: number; options?: string[]; labels?: string[]; hint?: string; optional?: boolean }
