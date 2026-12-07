@@ -11,9 +11,9 @@ import json
 import re
 from functools import lru_cache
 
-from . import catalog, effects as fx, encounters as enc, jsonio, servercheck
+from . import catalog, effects as fx, encounters as enc, jsonio, servercheck, sr006
 from .layout import RuleTarget
-from .source_map import RuleSourceError, capability_gaps, load_rule_target
+from .source_map import RuleSourceError, capability_gaps, check_workspace_target, load_rule_target
 from .workspace import SCHEMA_PATH, event_keys, option_key, relic_keys
 
 ELEMENTS = fx.ELEMENTS
@@ -378,8 +378,10 @@ def _target_checks(findings, workspace, rule_target):
         if rule_target is None:
             raise RuleSourceError("missing_target", "草稿需要显式的审定规则输入锁")
         target = load_rule_target(rule_target)
+        check_workspace_target(workspace, target)
         for pointer, fields, reason in capability_gaps(workspace, target):
             findings.add("B-014", pointer, reason, entity_type="source_field", related=fields)
+        findings.items.extend(sr006.findings(workspace, target.data))
     except RuleSourceError as exc:
         findings.add("B-013", exc.pointer, str(exc), entity_type="source", related=(exc.code,))
 

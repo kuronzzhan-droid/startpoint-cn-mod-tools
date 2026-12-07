@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 
-from . import jsonio, rulesfields
+from . import jsonio, rulesfields, sr006
 from .effects import BUILTIN_RELIC_ALIASES, COMBAT_UNITS, EVENT_EFFECT_TYPES, RARITIES, RELIC_KINDS, templates
 from .workspace import (event_keys, new_option_id, next_id, option_key, relic_keys, remove_locale_keys,
                         replace_option_keys, set_locale)
@@ -780,7 +780,17 @@ def cmd_source_relock(b: Batch, cmd):
     return {"before": old, "after": {"tier": b.master.tier_sha, "soul": b.master.soul_sha}}
 
 
+def cmd_sr006(batch, command):
+    try:
+        return sr006.apply(batch.ws, command)
+    except sr006.EditError as exc:
+        raise CommandError(str(exc)) from None
+
+
 HANDLERS = {
+    "sr006.create": cmd_sr006,
+    "sr006.update": cmd_sr006,
+    "sr006.capacity": cmd_sr006,
     "rules.set": cmd_rules_set,
     "character.set": cmd_character_set,
     "weapon.set": cmd_weapon_set,

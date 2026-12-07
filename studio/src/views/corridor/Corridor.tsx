@@ -19,6 +19,7 @@ export const PAGES: [string, string][] = [
 const ENTITY_PAGE: Record<string, string> = {
   relic: "relics", event: "events", character: "characters", weapon: "weapons", soul: "souls", encounter: "encounters",
   act: "encounters", rules: "balance", locale: "locales", element: "characters", shop: "balance",
+  sr006_relic: "relics", sr006_supply: "relics",
 };
 
 export function findingLink(f: Finding): string {

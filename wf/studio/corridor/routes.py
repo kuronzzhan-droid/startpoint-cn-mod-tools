@@ -5,9 +5,9 @@ import json
 import re
 import threading
 
-from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, release, rulesfields
+from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, release, rulesfields, sr006
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
-from .source_map import check_workspace_target, load_rule_target
+from .source_map import RuleSourceError, capability_gaps, check_workspace_target, field_matrix, load_rule_target
 from .store import ConflictError, CorridorStore, StoreError
 from .trial import Trial
 from .validate import validate
@@ -128,6 +128,7 @@ class CorridorService:
             ("GET", re.compile(p + r"/weapons$"), self.weapons),
             ("GET", re.compile(p + r"/souls$"), self.souls),
             ("GET", re.compile(p + r"/relics$"), self.relics),
+            ("GET", re.compile(p + r"/sr006$"), self.get_sr006),
             ("GET", re.compile(p + r"/events$"), self.events),
             ("GET", re.compile(p + r"/encounters$"), self.encounters),
             ("GET", re.compile(p + r"/locales$"), self.locales),
@@ -243,6 +244,40 @@ class CorridorService:
                           "shop_souls": (rules.get("shop") or {}).get("souls"), "soul_price": (rules.get("shop") or {}).get("soul_price"),
                           "extract_soul_price": (rules.get("shop") or {}).get("extract_soul_price"),
                           "elite_soul_chance": (rules.get("rewards") or {}).get("elite_soul_chance")}}
+
+    def _sr006_target(self, ws):
+        try:
+            if self._rule_target is None:
+                raise sr006.EditError("请先导入 SR-006 审定规则输入锁")
+            target = load_rule_target(self._rule_target)
+            check_workspace_target(ws, target)
+            return target
+        except (RuleSourceError, sr006.EditError) as exc:
+            raise StoreError(str(exc)) from None
+
+    def get_sr006(self, query):
+        ws = self.workspace()
+        if "rule_target" not in ws["source"]:
+            return {"revision": ws["revision"], "available": False}
+        target = self._sr006_target(ws)
+        if not {"relics_v6", "effects_v6"} <= target.data.keys():
+            return {"revision": ws["revision"], "available": False}
+        matrix = [row for row in field_matrix(target) if row["role"] in ("relics_v6", "effects_v6", "locales")]
+        try:
+            data = sr006.catalog(ws, target.data, fields=matrix)
+        except sr006.EditError as exc:
+            raise StoreError(str(exc)) from None
+        gaps = []
+        for pointer, fields, reason in capability_gaps(ws, target):
+            if pointer.startswith(("/data/effective_inputs/relics_v6/", "/data/effective_inputs/effects_v6/",
+                                   "/data/effective_inputs/locales/")):
+                gaps.append({**sr006.finding("field_capability", pointer, reason), "related_ids": fields})
+        for item in data["items"]:
+            paths = (item["pointer"], item["definition_pointer"])
+            item["findings"].extend(gap for gap in gaps if any(
+                path and (gap["pointer"] == path or gap["pointer"].startswith(path + "/")) for path in paths))
+        data["findings"].extend(gaps)
+        return {"available": True, **data}
 
     def relics(self, query):
         ws = self.workspace()
@@ -491,8 +526,13 @@ class CorridorService:
             ws = store.load()
             if ws["revision"] != expected:
                 raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}，请求基于 {expected}），请刷新后重做")
+            commands = body.get("commands")
+            if isinstance(commands, list) and any(isinstance(c, dict) and
+                                                  c.get("op") in ("sr006.create", "sr006.update", "sr006.capacity")
+                                                  for c in commands):
+                self._sr006_target(ws)
             try:
-                new, results = cmds.apply(ws, body.get("commands"), self.master())
+                new, results = cmds.apply(ws, commands, self.master())
             except cmds.CommandError as exc:
                 raise StoreError(str(exc)) from None
             out = self._commit(new, expected, "commands", {"message": body.get("message"),
