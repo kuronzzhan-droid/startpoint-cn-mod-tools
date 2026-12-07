@@ -140,7 +140,7 @@ FIELDS = (
            "rogue-pool-policy-v3g", "apply / offerEnv"),
     _field("pools", "mod_weight", "mod_weight", "/",
            "先过滤名单与用途，再按审核锁定的 MOD 权重修正实际抽取。",
-           "rogue-mod-weight-v1", "rogue-character-draw-v3i → MOD weighting"),
+           "rogue-mod-weight-v1", "rogue-reward-pack-v4d / rogue-reward-pack-all-element-v12 / rogue-character-pack-v6"),
     _field("shop", "defaults", "rules", "/shop /map/branching_v5/map/layer_weights",
            "规则默认与分支货架为基底，按单品策略和冻结定价逐层解析。",
            "rogue-shop-v3h", "itemPrice / servicePrice / reprice"),
