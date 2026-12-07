@@ -195,8 +195,7 @@ def general_actions(view, row, watches, prefix, level, traced, timeline):
     return encoded, resources, positions
 
 
-def standard_actions(view, tree, prefix, level):
-    base = tree.get("action_base_path") or ""
+def standard_action_refs(tree):
     refs = []
     for node in walk(tree):
         if isinstance(node, list) and len(node) == 4 and node[0] == "ExecuteAction":
@@ -206,6 +205,12 @@ def standard_actions(view, tree, prefix, level):
                 refs.append((node, "filePath"))
             pre = node.get("pre_action_path") or []
             refs.extend((pre, index) for index, value in enumerate(pre) if value)
+    return refs
+
+
+def standard_actions(view, tree, prefix, level):
+    base = tree.get("action_base_path") or ""
+    refs = standard_action_refs(tree)
     roots = []
     for container, key in refs:
         paths = action_paths(base + container[key], f"EnemyDsl/{key}")

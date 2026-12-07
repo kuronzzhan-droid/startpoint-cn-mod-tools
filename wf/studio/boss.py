@@ -320,10 +320,18 @@ class BossEditor:
         try:
             state, identity, requests, checks, allocation = self._state(quest)
             if identity.startswith("stage:"):
-                if section is not None:
+                from wf.boss.stage_draft import StageInputs
+                from wf.boss.stage_encounter import latest_encounter, read_encounter
+
+                if section not in (None, "encounter"):
                     raise DraftError("stage detail sections are provided by their domain editors")
-                return {"questId": identity, "boss": None, "allocation": allocation,
-                        "changeset": self.store.load(identity), "checks": checks, "runtime": "未执行"}
+                inputs = StageInputs(state.raw, state.readonly_table, state.server)
+                encounter = read_encounter(inputs, allocation, latest_encounter(checks))
+                response = {"questId": identity, "checks": checks, "runtime": "未执行"}
+                if section == "encounter":
+                    return {**response, "section": section, "data": encounter}
+                return {**response, "boss": None, "allocation": allocation, "encounter": encounter,
+                        "changeset": self.store.load(identity)}
             from .boss_dispatch import draft_weapons
             reader = BossReader(StudioSource(state))
             document = reader.show(identity)

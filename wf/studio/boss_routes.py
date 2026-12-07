@@ -172,7 +172,7 @@ class BossRoutes:
             ("GET", re.compile(r"^/api/boss/icon\.png$"), self.icon),
             *self.deliveries.routes(),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/timeline-summary$"), self.timeline_summary),
-            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline)$"), self.section),
+            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline|encounter)$"), self.section),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)$"), self.show),
             ("POST", re.compile(r"^/api/boss/drafts$"), self.edit),
             ("POST", re.compile(r"^/api/boss/drafts/(?P<quest>[^/]+)$"), self.edit),

@@ -179,6 +179,7 @@ class StageInputs:
     raw: Callable[[str], bytes | None]
     table: Callable[[str], dict]
     server: Callable[..., dict]
+    checks: tuple[dict, ...] = ()
 
 
 def server_key_sha256(document, key):

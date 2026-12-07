@@ -266,7 +266,8 @@ def test_malformed_explicit_quest_is_rejected_in_preview_and_apply(app):
     assert not app.boss.store.root.exists()
 
 
-def test_missing_k01_or_compiler_do_not_create_fake_candidate(app):
+def test_missing_k01_or_compiler_do_not_create_fake_candidate(app, monkeypatch):
+    monkeypatch.setitem(sys.modules, boss_dispatch.STAGE_COMPILERS["stage_encounter"], None)
     editor = app.boss.editor
     created = editor.apply("new", CREATE)
     before = files(editor.store.root)

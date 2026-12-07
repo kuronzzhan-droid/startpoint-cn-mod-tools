@@ -152,7 +152,7 @@ def _standard(view, ids, spec, row, prefix, level):
     return [], resources, positions | absolute_positions(tree), {"esdl": target + ESDL, "supportedEdits": STANDARD_EDITS}
 
 
-def _check_positions(view, ids, native_kind, level, positions):
+def _check_positions(view, ids, native_kind, level, positions, *, allow_unbound=False):
     boss, zone_id = ids["boss"], ids["zone"]
     zone = view.table(s.ZONE).get(zone_id)
     if zone is None:
@@ -167,6 +167,9 @@ def _check_positions(view, ids, native_kind, level, positions):
                 if s.cell(row, column) != native_kind:
                     raise ValueError(f"{s.ZONE}/{zone_id}/{'/'.join(key)}/c{column}: private {boss} requires BossKind {native_kind}")
                 waves.add(key[-1])
+    if not waves and allow_unbound:
+        return result("boss.stage-phase-positions", "待验证", "等待遭遇槽挂载私有 Boss",
+                      requiredPositions=sorted(positions), nativeKind=native_kind, level=level)
     if not waves:
         raise ValueError(f"{s.ZONE}/{zone_id}: no native zone slot refers to {boss}")
     field_data = view.table(s.FIELD_DATA).get(ids["fieldData"])
@@ -233,7 +236,7 @@ def _compile(view, ids, spec):
         before = view.raw(name)
         if before != raw or source != boss:
             resource_edits.append(ResourceEdit(name, digest(before), raw))
-    bindings = _check_positions(view, ids, native_kind, level, positions)
+    bindings = _check_positions(view, ids, native_kind, level, positions, allow_unbound=True)
     checks = (result(RULE, "满足", "私有 Boss 行为闭包已静态核对", kind=kind,
                      enemyCode=boss, band=band, **details), bindings,
               behavior_loading_result(resources))

@@ -49,8 +49,33 @@ def apply_stage_operation(state, ids, request, checks):
         if exc.name != name:
             raise
         raise ValueError(f"{request['operation']} compiler is pending integration") from exc
-    inputs = StageInputs(state.raw, state.readonly_table, state.server)
-    delta = module.compile_stage(inputs, ids.copy(), deepcopy(request["spec"]))
+    inputs = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks))
+    spec = deepcopy(request["spec"])
+    operation = request["operation"]
+    if operation == "stage_objects":
+        from wf.boss.stage_encounter import latest_encounter, latest_phase_positions, linked_references
+
+        encounter = latest_encounter(checks)
+        if encounter is not None:
+            try:
+                refs, pending = linked_references(inputs, ids, encounter, latest_phase_positions(checks))
+                positions = spec.get("positions")
+                if pending and isinstance(positions, list) and any(
+                        isinstance(edit, dict) and edit.get("action") == "delete" for edit in positions):
+                    raise ValueError("cannot delete a linked position with unresolved action references: "
+                                     + "; ".join(pending))
+            except ValueError as exc:
+                from wf.rules.catalog import result
+
+                failure = result("boss.stage-objects-links", "问题", str(exc), blocking=True,
+                                 logical=ids["terrain"], path=["references"])
+                raise BossRulesRejected("stage domain rules rejected the candidate", [*checks, failure], ids) from exc
+            if isinstance(spec.get("references", []), list):
+                spec["references"] = [*refs, *spec.get("references", [])]
+            spec["cooperative"] = encounter["cooperative"]
+        delta = module.compile_stage(inputs, ids.copy(), spec)
+    else:
+        delta = module.compile_stage(inputs, ids.copy(), spec)
     merge_delta(state, ids, delta)
     checks.extend(delta.checks)
     if any(check["blocking"] for check in delta.checks):
