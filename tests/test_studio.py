@@ -56,7 +56,7 @@ def test_route_table_dispatch():
                           rf"^/api/scenes/(?P<mode>{scene_slot})/(?P<action>preview|save)$"})
     # 深渊回廊内容编辑：每个写接口逐条登记（试验服只经 trialctl 管理的隔离副本）。
     corridor_actions = {rf"^/api/corridor/{suffix}$" for suffix in (
-        "import/source", "import/workspace", "commands", "validate", "build", "snapshots",
+        "import/source", "import/workspace", "commands", "validate", "build", "snapshots", "pool-rules/preview", "shop-rules/preview",
         r"snapshots/(?P<sid>s\d{4}-\d{8}T\d{6})/restore", "trial/apply", "trial/rollback",
         "trial/restore-original", "trial/stop", "trial/start")}
     # Unity 开发试战、无头校验与本地导出。
@@ -76,7 +76,7 @@ def test_route_table_dispatch():
     for expected in ("/api/studio/doctor", "/api/studio/freshness", "/api/meta", "/api/characters", "/api/lookup", "/api/patches", "/api/boss/drafts",
                      "/api/studio/weapons", "/api/studio/weapons/clone", "/api/studio/weapons/drafts",
                      "/api/studio/characters/clone", "/api/studio/characters/scratch-example/promote",
-                     "/api/studio/views", "/api/studio/views/export-store", "/api/corridor/status",
+                     "/api/studio/views", "/api/studio/views/export-store", "/api/corridor/status", "/api/corridor/pool-rules", "/api/corridor/shop-rules",
                      "/api/devrun/status", "/api/devrun/presets", "/api/devrun/jobs/job-123"):
         assert any(pattern.match(expected) for _, pattern, _ in app.routes), expected
     assert len(routes) == len(set(routes))  # one handler per method/path

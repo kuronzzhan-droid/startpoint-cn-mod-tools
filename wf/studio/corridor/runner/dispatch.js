@@ -65,6 +65,7 @@
       static now() { return now; }
     };
     try {
+      const observer = script.pool_trace ? global.__wf_install_pool_trace() : null;
       const identity = probe(lane, flagKeys);
       if (identity.content_version !== expected.content_version || identity.profile !== expected.profile ||
           flagKeys.some(key => identity.flags[key] !== expected.flags[key])) {
@@ -74,13 +75,22 @@
       const receive = lane === 'room' ? load('./apply-patch.cjs').receive : null;
       const steps = script.steps.map(step => {
         let value;
+        let observations;
+        const poolWalk = observer && ['pool_walk', 'room_pool_walk'].includes(step.op);
+        if (observer) observer.begin(poolWalk && lane === 'solo');
         try {
           const body = bodyFor(step, script.seed, now);
-          value = JSON.parse(dispatch(step.op, JSON.stringify(body)));
+          const shopWalk = script.shop_trace && ['shop_walk', 'room_shop_walk'].includes(step.op);
+          value = shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
+            : poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
+            : JSON.parse(dispatch(step.op, JSON.stringify(body)));
         } catch (error) {
           return {op: step.op, error: {name: error.name, message: error.message}, thrown: true};
+        } finally {
+          if (observer) observations = observer.end();
         }
         const row = finishStep(lane, step, value);
+        if (observations?.length) row.pool_trace = observations;
         if (receive && !row.error && ['room_create', 'room_import', 'room_step', 'room_full'].includes(step.op)) {
           const previous = step.op === 'room_step' ? member : null;
           member = receive(previous, value);

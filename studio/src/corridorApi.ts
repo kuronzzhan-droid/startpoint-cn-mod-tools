@@ -34,9 +34,35 @@ export interface PoolItem {
   policy: Record<string, Json>; group?: string; level_min?: number; level_max?: number; awakening_max?: number;
   enhancement_cap?: number; soul_id?: number | null; soul_excluded_reason?: string | null; first_seen?: string | null;
   source_equipment_ids?: string[]; level_max_soul?: number; starter_role?: string | null;
+  tag_profiles?: Json[];
 }
 export interface PoolPage { revision: number; total: number; page: number; size: number; items: PoolItem[];
   summary: Record<string, Json>; boss_playable?: { enabled: boolean; min_act: number }; rules?: Record<string, Json> }
+
+export type PoolKind = "characters" | "weapons" | "souls";
+export type PoolEntry = "start" | "battle" | "shop" | "reroll";
+export interface PoolIssue { code: string; path: string; message?: string }
+export interface PoolField {
+  id: string; status: "verified" | "candidate" | "unavailable";
+  consumers: Record<string, { status: string; reason: string | null }>;
+}
+export interface ModWeight {
+  enabled: boolean; tier4_factor: number; natural_share_cap: number; max_mod_per_offer: number;
+}
+export interface PoolContext {
+  revision: number; identity?: string; mod_weight?: ModWeight; mod_weight_sha256?: string;
+  fields?: PoolField[]; preview_available?: boolean; issue?: PoolIssue;
+}
+export interface PoolRequest { seed: number; element_mode: "fixed" | "all"; seats: number }
+export interface PoolTrace extends Record<string, Json> { entry: PoolEntry; stage: string }
+export interface PoolRun {
+  matched: boolean; issues?: PoolIssue[]; difference?: { path: string };
+  entries: Record<PoolEntry, PoolTrace[]>;
+}
+export interface PoolPreview {
+  revision: number; request?: PoolRequest; baseline?: PoolRun; draft?: PoolRun;
+  first_difference?: { path: string } | null; issue?: PoolIssue;
+}
 
 export interface RelicEntry {
   relic: Record<string, Json>; effects: Record<string, Json>[]; shape: "effect" | "effects";
@@ -89,13 +115,47 @@ export interface TrialPlan {
 export interface DeployEntry { at: string; action: string; from?: string; to?: string; result?: string;
   health?: Record<string, Json>; preflight?: Record<string, Json>; open_runs?: number; exit?: number }
 
+export type ShopKind = "character" | "weapon" | "soul" | "relic" | "service";
+export interface ShopField {
+  role: string; path: string; value: Json; reason: string | null;
+  label?: string; type?: string; min?: number; max?: number;
+}
+export interface ShopEntry { id: string; values: Record<string, Json>; reasons: Record<string, string | null> }
+export interface ShopContext {
+  revision: number; identity?: string; fields?: ShopField[]; entries?: Record<ShopKind, ShopEntry[]>;
+  preview_available?: boolean; issue?: PoolIssue;
+}
+export interface ShopShelf {
+  gold: number | string; refresh_count: number; discount: string | null;
+  supply_slots: number | null; supplies_owned: number | null;
+  stock: { slot: number; id: string | number; type: string; price: number | string | null;
+    base_price: number | string | null; sold: boolean; half_price: boolean;
+    unavailable_reason: string | null; duplicate_markup_bps: number | null; modes: string[] | null }[];
+  services: Record<string, Json>;
+}
+interface ShopRun {
+  matched: boolean; issues?: PoolIssue[]; difference?: { path: string };
+  shops: { seat: number; node: number; before: ShopShelf | null; error?: { code: string };
+    refresh?: { quoted: number | null; charged: number; error: string | null; shelf: ShopShelf | null }[] }[];
+}
+export interface ShopPreview {
+  revision: number; request?: PoolRequest; issue?: PoolIssue; baseline?: ShopRun; draft?: ShopRun;
+  first_difference?: { path: string } | null;
+}
+
 export const corridor = {
   status: () => get<CorridorStatus>("/api/corridor/status"),
   registry: () => get<Registry>("/api/corridor/registry"),
   characters: (q: string) => get<PoolPage>("/api/corridor/characters?" + q),
-  character: (id: string) => get<{ item: PoolItem; master: Record<string, Json> }>(`/api/corridor/characters/${id}`),
+  character: (id: string) => get<{ revision: number; item: PoolItem; master: Record<string, Json> }>(`/api/corridor/characters/${id}`),
   weapons: (q: string) => get<PoolPage>("/api/corridor/weapons?" + q),
   souls: (q: string) => get<PoolPage>("/api/corridor/souls?" + q),
+  shopRules: () => get<ShopContext>("/api/corridor/shop-rules"),
+  previewShop: (revision: number, request: PoolRequest) =>
+    post<ShopPreview>("/api/corridor/shop-rules/preview", { revision, ...request }),
+  poolRules: () => get<PoolContext>("/api/corridor/pool-rules"),
+  previewPools: (revision: number, request: PoolRequest) =>
+    post<PoolPreview>("/api/corridor/pool-rules/preview", { revision, ...request }),
   relics: () => get<{ revision: number; relics: RelicEntry[]; tombstones: Tombstone[] }>("/api/corridor/relics"),
   events: () => get<import("./views/corridor/EventStoryEditor").StoryData & {
     events: EventEntry[]; tombstones: Tombstone[];

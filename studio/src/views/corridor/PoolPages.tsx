@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { corridor, ELEMENTS, Json, PoolItem, PoolPage } from "../../corridorApi";
 import { Notice } from "../common";
 import { Num, Tag, useCorridor } from "./widgets";
+import { PoolActions, PoolRulePanel, usePoolTarget } from "./PoolRulePanel";
 
 const CHAR_TIERS: Record<string, string> = { "1": "普通", "2": "稀有", "3": "传说", "4": "强化传说" };
 const WEAPON_TIERS: Record<string, string> = { "1": "普通", "2": "稀有", "3": "史诗", "4": "传说" };
@@ -43,13 +44,16 @@ function FilterBar({ f, set, tiers, statuses, total, size }: {
 }
 
 function usePool(kind: "characters" | "weapons" | "souls", filters: Filters, size = 100) {
-  const { tick, setError } = useCorridor();
+  const { tick, revision, setError } = useCorridor();
   const [data, setData] = useState<PoolPage | null>(null);
   useEffect(() => {
     const load = kind === "characters" ? corridor.characters : kind === "weapons" ? corridor.weapons : corridor.souls;
-    load(query(filters, size)).then(setData, (e: Error) => setError(e.message));
-  }, [kind, filters.q, filters.element, filters.tier, filters.status, filters.page, tick]);
-  return data;
+    let current = true;
+    load(query(filters, size)).then(result => { if (current) setData(result); },
+      (e: Error) => { if (current) setError(e.message); });
+    return () => { current = false; };
+  }, [kind, filters.q, filters.element, filters.tier, filters.status, filters.page, tick, revision]);
+  return data?.revision === revision ? data : null;
 }
 
 function Selectable({ items, selected, setSelected, header, row }: {
@@ -87,11 +91,11 @@ function Selectable({ items, selected, setSelected, header, row }: {
   );
 }
 
-function policyTags(p: Record<string, Json>) {
+function policyTags(p: Record<string, Json>, bound = false) {
   const keys = Object.keys(p).filter((k) => k !== "notes");
   return (
     <>
-      {keys.length ? <Tag kind="warn" title={"编辑层策略（服务端未接入，发布前被 B-014 阻断）：" + keys.join("、")}>候选策略</Tag> : null}
+      {keys.length ? <Tag kind="warn" title={keys.map(key => `${key}=${String(p[key])}`).join("、")}>{bound ? "草稿策略" : "候选策略"}</Tag> : null}
       {p.notes ? <Tag title={String(p.notes)}>备注</Tag> : null}
     </>
   );
@@ -100,6 +104,7 @@ function policyTags(p: Record<string, Json>) {
 // ---------------------------------------------------------------- characters
 export function CharactersPage() {
   const { run, status } = useCorridor();
+  const { bound, context } = usePoolTarget();
   const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
   const data = usePool("characters", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -112,6 +117,7 @@ export function CharactersPage() {
   const rev = status?.workspace?.revision;
   return (
     <div class="cor">
+      {bound && <PoolRulePanel context={context} />}
       <div class="cor-grid">
         <div class="cor-card">
           <h3>回廊角色池</h3>
@@ -123,10 +129,11 @@ export function CharactersPage() {
                 <Tag key={t}>T{t} {CHAR_TIERS[t]} {n}</Tag>))}</div>
             </div>
           ) : null}
-          <p class="muted small">档位覆盖与「移出池」写入服务端 v3f 叠加层 rogue_pool_v3f.json（当前已生效能力）。
-            主数据排除的角色只能做候选标记；「可进开局包」= 档位≤传说且非 boss 转可玩。</p>
+          {bound ? <p class="muted small">目录与策略来自同一修订的规则锁。各入口实际准入见同种子预览。</p>
+            : <p class="muted small">档位覆盖与「移出池」写入服务端 v3f 叠加层 rogue_pool_v3f.json（当前已生效能力）。
+              主数据排除的角色只能做候选标记；「可进开局包」= 档位≤传说且非 boss 转可玩。</p>}
         </div>
-        <div class="cor-card">
+        {!bound && <div class="cor-card">
           <h3>boss 转可玩（整组）</h3>
           {bp ? (
             <div class="cor-toolbar small">
@@ -140,12 +147,12 @@ export function CharactersPage() {
               <span class="muted">开局包永远不出现</span>
             </div>
           ) : null}
-        </div>
+        </div>}
       </div>
       <FilterBar f={f} set={setF} tiers={CHAR_TIERS} total={data?.total ?? 0} size={100}
         statuses={[["in_pool", "入池"], ["excluded", "未入池"], ["boss_playable", "boss 转可玩"], ["override", "有覆盖"],
           ["starter", "可进开局包"], ["policy", "有候选策略"]]} />
-      {ids.length ? (
+      {bound ? <PoolActions kind="characters" ids={ids} context={context} clear={() => setSelected(new Set())} /> : ids.length ? (
         <div class="cor-card cor-toolbar">
           <b>已选 {ids.length} 名</b>
           <input type="text" placeholder="理由（写进叠加层 reason）" value={reason} onInput={(e) => setReason((e.currentTarget as HTMLInputElement).value)} />
@@ -175,27 +182,30 @@ export function CharactersPage() {
               <td>{c.element_name}</td>
               <td>T{c.source_tier ?? "?"}{c.effective_tier && c.effective_tier !== c.source_tier ? <b> → T{c.effective_tier}</b> : null}</td>
               <td>{c.in_pool ? <Tag kind="ok">入池</Tag> : <Tag kind="bad">未入池</Tag>}</td>
-              <td>{c.starter_eligible ? "可" : c.starter_derived ? <Tag kind="warn">候选禁止</Tag> : "—"}</td>
-              <td>{c.in_pool ? (c.min_act !== c.min_act_derived ? <Tag kind="warn">候选 {String(c.min_act)}</Tag> : c.min_act) : "—"}</td>
+              <td>{c.starter_eligible ? "可" : c.starter_derived ? <Tag kind="warn">{bound ? "策略限制" : "候选禁止"}</Tag> : "—"}</td>
+              <td>{c.in_pool ? (c.min_act !== c.min_act_derived && !bound ? <Tag kind="warn">候选 {String(c.min_act)}</Tag> : c.min_act) : "—"}</td>
               <td>{c.shop_price ?? "—"}</td>
               <td class="small">{c.override_reason ? <span title={c.override_reason}>覆盖：{c.override_reason.slice(0, 24)}</span> : null}
-                {!c.in_pool && c.excluded_reason ? <span class="muted">{c.excluded_reason.slice(0, 40)}</span> : null} {policyTags(c.policy)}</td>
+                {!c.in_pool && c.excluded_reason ? <span class="muted">{c.excluded_reason.slice(0, 40)}</span> : null} {policyTags(c.policy, bound)}</td>
             </>
           )} />
       ) : <div class="loading">读取角色池…</div>}
-      {detail ? <CharacterDetail id={detail} revision={rev} onClose={() => setDetail(null)} /> : null}
+      {detail ? <CharacterDetail id={detail} revision={rev} bound={bound} onClose={() => setDetail(null)} /> : null}
     </div>
   );
 }
 
-function CharacterDetail({ id, onClose }: { id: string; revision?: number; onClose: () => void }) {
-  const { run, tick } = useCorridor();
-  const [data, setData] = useState<{ item: PoolItem; master: Record<string, Json> } | null>(null);
+function CharacterDetail({ id, revision, bound, onClose }: { id: string; revision?: number; bound: boolean; onClose: () => void }) {
+  const { run, tick, setError } = useCorridor();
+  const [data, setData] = useState<{ revision: number; item: PoolItem; master: Record<string, Json> } | null>(null);
   const [notes, setNotes] = useState("");
   useEffect(() => {
-    corridor.character(id).then((d) => { setData(d); setNotes(String(d.item.policy.notes ?? "")); });
-  }, [id, tick]);
-  if (!data) return null;
+    let active = true;
+    corridor.character(id).then((d) => { if (active) { setData(d); setNotes(String(d.item.policy.notes ?? "")); } },
+      (e: Error) => { if (active) setError(e.message); });
+    return () => { active = false; };
+  }, [id, tick, revision]);
+  if (!data || data.item.id !== id || data.revision !== revision) return null;
   const c = data.item;
   const sp = data.master.starter_profile as Record<string, Json> | null;
   return (
@@ -208,12 +218,13 @@ function CharacterDetail({ id, onClose }: { id: string; revision?: number; onClo
         <dt>准入检查</dt><dd>{c.pool_check_ok ? "通过" : (c.pool_check_reasons ?? []).join("；")}</dd>
         <dt>首次入池</dt><dd>{c.first_seen ?? "—"}</dd>
         <dt>开局流派评分</dt><dd>{sp ? JSON.stringify(sp.scores ?? {}) + " · " + String(sp.role ?? "") : "—"}</dd>
+        {bound && <><dt>构筑标签</dt><dd>{c.tag_profiles?.length ? JSON.stringify(c.tag_profiles) : "—"}</dd></>}
       </dl>
-      <div class="cor-toolbar">
+      {!bound && <div class="cor-toolbar">
         <input type="text" style="flex:1" placeholder="备注（候选说明，不影响发布）" value={notes}
           onInput={(e) => setNotes((e.currentTarget as HTMLInputElement).value)} />
         <button onClick={() => run([{ op: "character.set", ids: [c.id], notes }], "角色备注")}>保存备注</button>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -221,6 +232,7 @@ function CharacterDetail({ id, onClose }: { id: string; revision?: number; onClo
 // ---------------------------------------------------------------- weapons
 export function WeaponsPage() {
   const { run } = useCorridor();
+  const { bound, context } = usePoolTarget();
   const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
   const data = usePool("weapons", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -228,12 +240,12 @@ export function WeaponsPage() {
   const batch = (patch: Record<string, Json>, label: string) => ids.length && run([{ op: "weapon.set", ids, ...patch }], `${label}（${ids.length} 把）`);
   return (
     <div class="cor">
-      <Notice kind="warn">当前试验服不读武器覆盖（v3f 叠加层只作用于角色）：这里的入池/档位/最早幕/提取开关只作为候选策略保存，
-        非默认值在发布前被 B-014 阻断。属性待定（通用）武器不能当六属性武器入池。</Notice>
+      {!bound && <Notice kind="warn">当前试验服不读武器覆盖（v3f 叠加层只作用于角色）：这里的入池/档位/最早幕/提取开关只作为候选策略保存，
+        非默认值在发布前被 B-014 阻断。属性待定（通用）武器不能当六属性武器入池。</Notice>}
       {data ? <div class="small">入池 {String(data.summary.in_pool)} · 属性待定 {String(data.summary.pending)} · 排除 {String(data.summary.excluded)}</div> : null}
       <FilterBar f={f} set={setF} tiers={WEAPON_TIERS} total={data?.total ?? 0} size={100}
         statuses={[["in_pool", "入池"], ["excluded", "未入池"], ["starter", "开局可用"], ["policy", "有候选策略"]]} />
-      {ids.length ? (
+      {bound ? <PoolActions kind="weapons" ids={ids} context={context} clear={() => setSelected(new Set())} /> : ids.length ? (
         <div class="cor-card cor-toolbar">
           <b>已选 {ids.length} 把</b>
           <button onClick={() => batch({ enabled: false }, "候选：移出池")}>移出池</button>
@@ -245,14 +257,17 @@ export function WeaponsPage() {
       ) : null}
       {data ? (
         <Selectable items={data.items} selected={selected} setSelected={setSelected}
-          header={<><th>ID</th><th>名称</th><th>属性</th><th>档位</th><th>等级</th><th>突破</th><th>特殊强化</th><th>魂珠</th><th>状态</th><th>价</th></>}
+          header={<><th>ID</th><th>名称</th><th>属性</th><th>档位</th>{bound && <><th>开局资格</th><th>最早幕</th></>}
+            <th>等级</th><th>突破</th><th>特殊强化</th><th>魂珠</th><th>状态</th><th>价</th></>}
           row={(w) => (
             <>
               <td class="mono">{w.id}</td><td>{w.name}</td><td>{w.element_name}</td>
-              <td>T{w.source_tier} {w.tier_name}</td><td>{w.level_min}–{w.level_max}</td><td>{w.awakening_max}</td><td>{w.enhancement_cap}</td>
+              <td>T{w.source_tier}{w.effective_tier && w.effective_tier !== w.source_tier ? ` → T${w.effective_tier}` : ""} {w.tier_name}</td>
+              {bound && <><td>{w.starter_eligible ? "可" : "—"}</td><td>{w.min_act ?? "—"}</td></>}
+              <td>{w.level_min}–{w.level_max}</td><td>{w.awakening_max}</td><td>{w.enhancement_cap}</td>
               <td>{w.soul_id ? (w.soul_excluded_reason ? <Tag kind="warn" title={w.soul_excluded_reason}>不可提取</Tag> : "可提取") : "—"}</td>
               <td>{w.in_pool ? <Tag kind="ok">入池</Tag> : <Tag kind="bad" title={w.excluded_reason ?? ""}>{w.group === "pending_element" ? "属性待定" : "排除"}</Tag>}
-                {policyTags(w.policy)}</td>
+                {policyTags(w.policy, bound)}</td>
               <td>{w.shop_price ?? "—"}</td>
             </>
           )} />
@@ -264,6 +279,7 @@ export function WeaponsPage() {
 // ---------------------------------------------------------------- souls
 export function SoulsPage() {
   const { run } = useCorridor();
+  const { bound, context } = usePoolTarget();
   const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
   const data = usePool("souls", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -272,7 +288,7 @@ export function SoulsPage() {
   const set = (path: string, value: number, label: string) => run([{ op: "rules.set", path, value }], label);
   return (
     <div class="cor">
-      <div class="cor-card">
+      {!bound && <div class="cor-card">
         <h3>魂珠规则（生效）</h3>
         <div class="cor-fields">
           <div class="cor-field"><span class="label">商店魂珠货架数</span><Num value={r.shop_souls} min={0} max={12} onChange={(v) => set("/shop/souls", Math.round(v), "魂珠货架数")} /></div>
@@ -281,10 +297,10 @@ export function SoulsPage() {
           <div class="cor-field"><span class="label">精英额外魂珠概率</span><Num value={r.elite_soul_chance} min={0} max={1} step={0.05} onChange={(v) => set("/rewards/elite_soul_chance", v, "精英魂珠概率")} /></div>
           <div class="cor-field"><span class="label">每幕保底自选宝箱</span><span>{String(r.guaranteed_chests_per_act)}（第 5/8 层固定宝箱，服务端固定）</span></div>
         </div>
-      </div>
-      <Notice kind="warn">魂珠目录来自锁定的 rules_v3_metadata.json；单颗魂珠的禁用/最早幕只作为候选策略保存（服务端未接入，发布被 B-014 阻断）。</Notice>
+      </div>}
+      {!bound && <Notice kind="warn">魂珠目录来自锁定的 rules_v3_metadata.json；单颗魂珠的禁用/最早幕只作为候选策略保存（服务端未接入，发布被 B-014 阻断）。</Notice>}
       <FilterBar f={f} set={setF} tiers={{}} total={data?.total ?? 0} size={100} statuses={[["in_pool", "目录内"], ["excluded", "不可提取"], ["policy", "有候选策略"]]} />
-      {ids.length ? (
+      {bound ? <PoolActions kind="souls" ids={ids} context={context} clear={() => setSelected(new Set())} /> : ids.length ? (
         <div class="cor-card cor-toolbar">
           <b>已选 {ids.length} 颗</b>
           <button onClick={() => run([{ op: "soul.set", ids, enabled: false }], "候选：禁用魂珠")}>候选禁用</button>
@@ -293,12 +309,13 @@ export function SoulsPage() {
       ) : null}
       {data ? (
         <Selectable items={data.items} selected={selected} setSelected={setSelected}
-          header={<><th>魂珠 ID</th><th>名称</th><th>属性</th><th>来源武器</th><th>状态</th></>}
+          header={<><th>魂珠 ID</th><th>名称</th><th>属性</th>{bound && <th>最早幕</th>}<th>来源武器</th><th>状态</th></>}
           row={(s) => (
             <>
               <td class="mono">{s.id}</td><td>{s.name ?? "—"}</td><td>{s.element_name}</td>
+              {bound && <td>{s.min_act ?? "—"}</td>}
               <td class="mono small">{(s.source_equipment_ids ?? []).join(", ")}</td>
-              <td>{s.in_pool ? <Tag kind="ok">目录内</Tag> : <Tag kind="bad" title={s.excluded_reason ?? ""}>不可提取</Tag>} {policyTags(s.policy)}</td>
+              <td>{s.in_pool ? <Tag kind="ok">目录内</Tag> : <Tag kind="bad" title={s.excluded_reason ?? ""}>不可提取</Tag>} {policyTags(s.policy, bound)}</td>
             </>
           )} />
       ) : <div class="loading">读取魂珠…</div>}

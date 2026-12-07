@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import copy
 
-from . import event_content, event_legacy, jsonio, rulesfields, sr006
+from . import event_content, event_legacy, jsonio, rulesfields, shop_rules, sr006
 from .locales_projection import reorder_legacy_options
 from .effects import BUILTIN_RELIC_ALIASES, COMBAT_UNITS, EVENT_EFFECT_TYPES, RARITIES, RELIC_KINDS, templates
 from .workspace import (event_keys, new_option_id, next_id, option_key, relic_keys, remove_locale_keys,
@@ -198,9 +198,10 @@ def requires_of(raw):
 
 # ---------------------------------------------------------------- context
 class Batch:
-    def __init__(self, workspace: dict, master):
+    def __init__(self, workspace: dict, master, pool_target=None):
         self.ws = copy.deepcopy(workspace)
         self.master = master
+        self.pool_target = pool_target
         self.results: list[dict] = []
         self.next_revision = workspace["revision"] + 1
 
@@ -239,6 +240,8 @@ class Batch:
 
 # ---------------------------------------------------------------- handlers
 def cmd_rules_set(b: Batch, cmd):
+    if b.ws["source"].get("rule_target") and shop_rules.applies(cmd):
+        return cmd_shop_set(b, {**cmd, "role": "rules"})
     path = cmd.get("path")
     field = rulesfields.BY_PATH.get(path)
     if field is None:
@@ -382,10 +385,28 @@ def cmd_act_policy(b, cmd):
     return {"act": act}
 
 
+def _shop_target(batch):
+    if batch.pool_target is None:
+        raise CommandError("SHOP_TARGET_UNAVAILABLE")
+    return batch.pool_target
+
+
+def cmd_shop_set(batch, cmd):
+    if cmd.keys() != {"op", "role", "path", "value"}:
+        raise CommandError("INVALID_SHOP_FIELD")
+    return shop_rules.edit_global(batch.ws, _shop_target(batch), role=cmd["role"], path=cmd["path"], value=cmd["value"])
+
+
 def cmd_shop_override(b, cmd):
+    if b.ws["source"].get("rule_target"):
+        return shop_rules.edit_override(b.ws, _shop_target(b), cmd, _apply_shop_override)
+    return _apply_shop_override(b.policy, cmd)
+
+
+def _apply_shop_override(policy, cmd):
     kind = cmd.get("kind")
     item = cmd.get("id")
-    shop = b.policy["shop"]
+    shop = policy.setdefault("shop", {})
     fields = {k: v for k, v in cmd.items() if k not in ("op", "kind", "id")}
     if kind == "service":
         if item not in ("heal", "refresh", "upgrade_character", "upgrade_weapon", "extract_soul"):
@@ -802,6 +823,22 @@ def cmd_event_story(batch, command):
         raise CommandError(str(exc)) from None
 
 
+def cmd_pool_edit(b: Batch, cmd):
+    from .pool_edits import edit_policy
+    from .pool_rules import edit_mod
+    from .runner.inputs import InputError
+    from .source_map import RuleSourceError
+
+    if b.pool_target is None:
+        raise CommandError("需要审定的卡池规则目标")
+    try:
+        if cmd["op"] == "pool.mod_weight":
+            return edit_mod(b.ws, b.pool_target, cmd.get("patch"))
+        return edit_policy(b, b.pool_target, cmd)
+    except (InputError, RuleSourceError) as exc:
+        raise CommandError(str(exc)) from exc
+
+
 HANDLERS = {
     "event.story.create": cmd_event_story,
     "event.story.update": cmd_event_story,
@@ -814,6 +851,7 @@ HANDLERS = {
     "soul.set": cmd_soul_set,
     "encounter.policy": cmd_encounter_policy,
     "act.policy": cmd_act_policy,
+    "shop.set": cmd_shop_set,
     "shop.override": cmd_shop_override,
     "relic.create": cmd_relic_create,
     "relic.update": cmd_relic_update,
@@ -829,15 +867,17 @@ HANDLERS = {
     "event.option.move": cmd_option_move,
     "locale.set": cmd_locale_set,
     "source.relock": cmd_source_relock,
+    "pool.policy": cmd_pool_edit,
+    "pool.mod_weight": cmd_pool_edit,
 }
 
 
-def apply(workspace: dict, commands: list, master) -> tuple[dict, list[dict]]:
+def apply(workspace: dict, commands: list, master, *, pool_target=None) -> tuple[dict, list[dict]]:
     if not isinstance(commands, list) or not commands:
         raise CommandError("commands 必须是非空列表")
     if len(commands) > 500:
         raise CommandError("一次最多 500 条命令")
-    batch = Batch(workspace, master)
+    batch = Batch(workspace, master, pool_target)
     legacy_events = {}
     for i, cmd in enumerate(commands):
         if not isinstance(cmd, dict) or cmd.get("op") not in HANDLERS:
