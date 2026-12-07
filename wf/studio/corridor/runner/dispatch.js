@@ -46,7 +46,9 @@
   function bodyFor(step, seed, now) {
     const body = step.body ?? {};
     switch (step.op) {
-      case 'gate_simulate_seed': return {...body, seed, fixed_now: now};
+      case 'gate_simulate_seed':
+      case 'difficulty_curve':
+      case 'difficulty_checkpoint': return {...body, seed, fixed_now: now};
       case 'start': return {...body, seed, started_at: now};
       case 'room_gate': return {...body, seed, fixed_now: now, raw: false};
       case 'room_trace':
@@ -58,6 +60,7 @@
   global.__wf_dispatch = function (op, raw) {
     if (op !== 'oracle_run') return dispatch(op, raw);
     const {lane, flag_keys: flagKeys, expected, case: script} = JSON.parse(raw);
+    raw = '';
     const RealDate = global.Date;
     const now = script.now_ms;
     global.Date = class FixedDate extends RealDate {
@@ -65,6 +68,7 @@
       static now() { return now; }
     };
     try {
+      const observer = script.pool_trace ? global.__wf_install_pool_trace() : null;
       const identity = probe(lane, flagKeys);
       if (identity.content_version !== expected.content_version || identity.profile !== expected.profile ||
           flagKeys.some(key => identity.flags[key] !== expected.flags[key])) {
@@ -74,13 +78,24 @@
       const receive = lane === 'room' ? load('./apply-patch.cjs').receive : null;
       const steps = script.steps.map(step => {
         let value;
+        let observations;
+        const poolWalk = observer && ['pool_walk', 'room_pool_walk'].includes(step.op);
+        if (observer) observer.begin(poolWalk && lane === 'solo');
         try {
           const body = bodyFor(step, script.seed, now);
-          value = JSON.parse(dispatch(step.op, JSON.stringify(body)));
+          const difficulty = global.__wf_difficulty;
+          const shopWalk = script.shop_trace && ['shop_walk', 'room_shop_walk'].includes(step.op);
+          value = shopWalk ? global.__wf_shop_walk(lane, step, script, dispatch)
+            : poolWalk ? global.__wf_pool_walk(lane, step, script, dispatch)
+            : Object.hasOwn(difficulty ?? {}, step.op) ? difficulty[step.op](body)
+            : JSON.parse(dispatch(step.op, JSON.stringify(body)));
         } catch (error) {
           return {op: step.op, error: {name: error.name, message: error.message}, thrown: true};
+        } finally {
+          if (observer) observations = observer.end();
         }
         const row = finishStep(lane, step, value);
+        if (observations?.length) row.pool_trace = observations;
         if (receive && !row.error && ['room_create', 'room_import', 'room_step', 'room_full'].includes(step.op)) {
           const previous = step.op === 'room_step' ? member : null;
           member = receive(previous, value);

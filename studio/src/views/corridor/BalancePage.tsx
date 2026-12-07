@@ -1,7 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { corridor, Json, RuleField } from "../../corridorApi";
 import { Notice } from "../common";
+import { DifficultyFields } from "./DifficultyFields";
 import { Num, Tag, useCorridor } from "./widgets";
+import { ShopRulesPanel } from "./ShopRulesPanel";
 
 const ORDER = ["economy", "shop", "rewards", "map", "difficulty"];
 
@@ -63,9 +65,19 @@ function TierBands({ field, onSet }: { field: RuleField; onSet: (value: Json) =>
   );
 }
 
+export function ShopPage() {
+  const { run } = useCorridor();
+  return <div class="cor-card">
+    <h3>商店</h3>
+    <ShopRulesPanel editRule={field => <FieldEditor
+      field={{ group: "shop", label: field.path, type: "element_rules", present: true, ...field }}
+      onSet={value => void run([{ op: "shop.set", role: field.role, path: field.path, value }], field.label)} />} />
+  </div>;
+}
+
 export function BalancePage() {
-  const { run, tick, setError } = useCorridor();
-  const [data, setData] = useState<{ fields: RuleField[]; groups: Record<string, string>; rules: Json } | null>(null);
+  const { run, tick, setError, status } = useCorridor();
+  const [data, setData] = useState<Awaited<ReturnType<typeof corridor.rules>> | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   useEffect(() => { corridor.rules().then(setData, (e: Error) => setError(e.message)); }, [tick]);
   if (!data) return <div class="loading">读取规则…</div>;
@@ -75,7 +87,8 @@ export function BalancePage() {
     <div class="cor">
       {profile === "test" ? <Notice kind="warn">当前生效的是试验难度档 test（敌人 HP/ATK 按测试倍率），只适合隔离试验服。正式档的三幕目标曲线在下方「难度」里，
         公式 D=√(hp×atk)、hp=D^p、atk=D^(2−p)，相对所选原生遭遇，未标定实战耗时。</Notice> : null}
-      {ORDER.map((group) => (
+      {ORDER.map((group) => group === "shop" && status?.workspace?.source.rule_target ?
+        <ShopPage key={group} /> : (
         <div key={group} class="cor-card">
           <h3>{data.groups[group]}</h3>
           <div class="cor-fields">
@@ -91,6 +104,8 @@ export function BalancePage() {
           ))}
         </div>
       ))}
+      {data.difficulty ? <DifficultyFields difficulty={data.difficulty}
+        onSet={(field, value) => run([{ op: "difficulty.set", pointer: field.pointer, value }], field.label)} /> : null}
       <div class="cor-card">
         <h3>只读字段</h3>
         <p class="small muted">协议/宿主（700110/1）/data_dir/rules_revision/三幕 45 层结构/v3 固定的三选一与精英三轮/旧 enemy_scale/别名表/调试开关不在这里编辑：

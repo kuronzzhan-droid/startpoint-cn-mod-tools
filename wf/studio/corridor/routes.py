@@ -5,9 +5,11 @@ import json
 import re
 import threading
 
-from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, event_content, jsonio, release, rulesfields, sr006
+from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, event_content, jsonio, pool_rules, release, rulesfields, shop_rules, sr006
 from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
+from .runner.inputs import InputError
 from .source_map import RuleSourceError, capability_gaps, check_workspace_target, field_matrix, load_rule_target
+from .difficulty_projection import difficulty_projection
 from .store import ConflictError, CorridorStore, StoreError
 from .trial import Trial
 from .validate import validate
@@ -37,12 +39,14 @@ def forbidden_roots() -> list:
 
 
 class CorridorService:
-    def __init__(self, app, config=None, trial_runner=None, *, rule_target: RuleTarget | None = None):
+    def __init__(self, app, config=None, trial_runner=None, *, rule_target: RuleTarget | None = None,
+                 pool_engines: pool_rules.PreviewEngines | None = None):
         self.app = app
         self._config = config
         self._config_error = None
         self._trial_runner = trial_runner
         self._rule_target = rule_target
+        self._pool_engines = pool_engines
         self._validation_cache: dict = {}
         self._lock = threading.Lock()
         if config is None:
@@ -127,6 +131,8 @@ class CorridorService:
             ("GET", re.compile(p + r"/characters/(?P<cid>\d+)$"), self.character),
             ("GET", re.compile(p + r"/weapons$"), self.weapons),
             ("GET", re.compile(p + r"/souls$"), self.souls),
+            ("GET", re.compile(p + r"/shop-rules$"), self.shop_context),
+            ("GET", re.compile(p + r"/pool-rules$"), self.pool_context),
             ("GET", re.compile(p + r"/relics$"), self.relics),
             ("GET", re.compile(p + r"/sr006$"), self.get_sr006),
             ("GET", re.compile(p + r"/events$"), self.events),
@@ -145,6 +151,8 @@ class CorridorService:
             ("POST", re.compile(p + r"/import/source$"), self.import_source),
             ("POST", re.compile(p + r"/import/workspace$"), self.import_workspace),
             ("POST", re.compile(p + r"/commands$"), self.commands),
+            ("POST", re.compile(p + r"/shop-rules/preview$"), self.shop_preview),
+            ("POST", re.compile(p + r"/pool-rules/preview$"), self.pool_preview),
             ("POST", re.compile(p + r"/validate$"), self.post_validate),
             ("POST", re.compile(p + r"/build$"), self.build),
             ("POST", re.compile(p + r"/snapshots$"), self.create_snapshot),
@@ -197,6 +205,12 @@ class CorridorService:
 
     def _pool(self, kind):
         ws = self.workspace()
+        if "rule_target" in ws["source"]:
+            try:
+                items = pool_rules.locked_catalog(ws, self._pool_target(), kind)
+            except (RuleSourceError, InputError) as exc:
+                raise StoreError(str(exc)) from exc
+            return ws, items
         master = self.master()
         rules, pol = ws["data"]["rules"], ws["policy"]
         if kind == "character":
@@ -207,10 +221,80 @@ class CorridorService:
             items = catalog.soul_pool(master, pol)
         return ws, items
 
+    def _pool_target(self):
+        if self._rule_target is None:
+            raise InputError("POOL_TARGET_UNAVAILABLE", "/source/rule_target")
+        return load_rule_target(self._rule_target)
+
+    def _shop_target(self, *, load=True):
+        if self._rule_target is None:
+            raise InputError("SHOP_TARGET_UNAVAILABLE", "/source/rule_target")
+        return load_rule_target(self._rule_target) if load else self._rule_target
+
+    def shop_context(self, query):
+        ws = self.workspace()
+        try:
+            return {**shop_rules.context(ws, self._shop_target()),
+                    "preview_available": self._pool_engines is not None}
+        except InputError as exc:
+            return {"revision": ws["revision"], "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": ws["revision"], "issue": _pool_source_issue(exc)}
+
+    def shop_preview(self, query, body):
+        if set(body) != {"revision", "seed", "element_mode", "seats"}:
+            raise StoreError("请求只接受 revision / seed / element_mode / seats")
+        expected = self._expected(body)
+        ws = self.workspace()
+        if ws["revision"] != expected:
+            raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}，请求基于 {expected}），请刷新后重新预览")
+        try:
+            source = self._shop_target(load=False)
+            if self._pool_engines is None:
+                check_workspace_target(ws, load_rule_target(source))
+                raise InputError("SHOP_ORACLE_UNAVAILABLE", "/preview")
+            request = {key: body[key] for key in ("seed", "element_mode", "seats")}
+            return shop_rules.preview(ws, source, request, self._pool_engines)
+        except InputError as exc:
+            return {"revision": expected, "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": expected, "issue": _pool_source_issue(exc)}
+
+    def pool_context(self, query):
+        ws = self.workspace()
+        try:
+            return {**pool_rules.pool_context(ws, self._pool_target()),
+                    "preview_available": self._pool_engines is not None}
+        except InputError as exc:
+            return {"revision": ws["revision"], "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": ws["revision"], "issue": _pool_source_issue(exc)}
+
+    def pool_preview(self, query, body):
+        if set(body) != {"revision", "seed", "element_mode", "seats"}:
+            raise StoreError("请求只接受 revision / seed / element_mode / seats")
+        expected = self._expected(body)
+        ws = self.workspace()
+        if ws["revision"] != expected:
+            raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}），请刷新后重新预览")
+        try:
+            if self._rule_target is None or self._pool_engines is None:
+                target = self._pool_target()
+                check_workspace_target(ws, target)
+                pool_rules.require_mod(target)
+                raise InputError("POOL_ORACLE_UNAVAILABLE", "/preview")
+            request = {key: body[key] for key in ("seed", "element_mode", "seats")}
+            return pool_rules.preview(ws, self._rule_target, request, self._pool_engines)
+        except InputError as exc:
+            return {"revision": expected, "issue": exc.as_dict()}
+        except RuleSourceError as exc:
+            return {"revision": expected, "issue": _pool_source_issue(exc)}
+
     def characters(self, query):
         ws, items = self._pool("character")
         page = catalog.filter_page(items, query, ("id", "name", "code"))
-        bp = (ws["data"]["rules"].get("v3f") or {}).get("boss_playable") or {}
+        rules = ws["data"].get("effective_inputs", ws["data"]).get("rules", {})
+        bp = (rules.get("v3f") or {}).get("boss_playable") or {}
         summary = {"in_pool": sum(1 for c in items if c["in_pool"]), "boss_playable": sum(1 for c in items if c["boss_playable"] and c["in_pool"]),
                    "overrides": sum(1 for c in items if c["override"]), "total": len(items),
                    "by_tier": {str(t): sum(1 for c in items if c["in_pool"] and c["effective_tier"] == t) for t in range(1, 5)}}
@@ -221,7 +305,8 @@ class CorridorService:
         item = next((c for c in items if c["id"] == cid), None)
         if item is None:
             raise StoreError(f"主数据里没有角色 {cid}")
-        master = self.master()
+        effective = ws["data"].get("effective_inputs")
+        master = self.master() if effective is None else catalog.Master(None, None, effective.get("tier_table"))
         row = next((c for c in master.characters() + master.excluded_characters() if str(c.get("id")) == cid), {})
         detail = {k: row.get(k) for k in ("tier_reason", "rule_reason", "release_source", "overridable", "first_seen",
                                            "server_registered", "server_base_registered", "starter_profile")}
@@ -237,7 +322,7 @@ class CorridorService:
     def souls(self, query):
         ws, items = self._pool("soul")
         page = catalog.filter_page(items, query, ("id", "name"))
-        rules = ws["data"]["rules"]
+        rules = ws["data"].get("effective_inputs", ws["data"]).get("rules", {})
         return {"revision": ws["revision"], **page,
                 "rules": {"guaranteed_chests_per_act": (rules.get("souls") or {}).get("guaranteed_chests_per_act"),
                           "duplicates": (rules.get("souls") or {}).get("duplicates"),
@@ -331,6 +416,13 @@ class CorridorService:
         ws = self.workspace()
         data = ws["data"]
         view = enc.acts_view(data["rules"], data["encounter_pool"])
+        if data.get("sr005") is not None:
+            try:
+                view["theme_matrix"] = enc.theme_encounters(data["sr005"])
+            except (ValueError, KeyError, TypeError, AttributeError):
+                view["theme_matrix"] = {
+                    "themes": [], "issues": [{"code": "INVALID_SR005_INPUT", "pointer": "/data/sr005"}],
+                }
         rank = {q: i + 1 for i, q in enumerate(view["ranked"])}
         acts_of = {}
         for a in view["acts"]:
@@ -374,8 +466,12 @@ class CorridorService:
 
     def rules(self, query):
         ws = self.workspace()
-        return {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
-                "rules": ws["data"]["rules"]}
+        result = {"revision": ws["revision"], "fields": rulesfields.view(ws["data"]["rules"]), "groups": rulesfields.GROUPS,
+                  "rules": ws["data"]["rules"]}
+        if "effective_inputs" in ws["data"]:
+            target = load_rule_target(self._rule_target) if self._rule_target else None
+            result["difficulty"] = difficulty_projection(ws, target)
+        return result
 
     def get_validation(self, query):
         return self.validation(self.workspace())
@@ -540,9 +636,20 @@ class CorridorService:
                                                    and str(c.get("op")).startswith("event."))
                                                   for c in commands):
                 self._checked_target(ws)
+            has_pool_edits = isinstance(commands, list) and any(
+                isinstance(cmd, dict) and cmd.get("op") in ("pool.mod_weight", "pool.policy") for cmd in commands
+            )
             try:
-                new, results = cmds.apply(ws, commands, self.master())
-            except cmds.CommandError as exc:
+                has_shop_edits = bool(ws["source"].get("rule_target")) and isinstance(commands, list) and any(
+                    isinstance(cmd, dict) and shop_rules.applies(cmd) for cmd in commands
+                )
+                pool_target = self._pool_target() if has_pool_edits else self._shop_target() if has_shop_edits else None
+                edits_difficulty = isinstance(commands, list) and any(
+                    isinstance(cmd, dict) and cmd.get("op") == "difficulty.set" for cmd in commands
+                )
+                target = load_rule_target(self._rule_target) if edits_difficulty and self._rule_target else None
+                new, results = cmds.apply(ws, commands, self.master(), difficulty_target=target, pool_target=pool_target)
+            except (cmds.CommandError, RuleSourceError, InputError) as exc:
                 raise StoreError(str(exc)) from None
             out = self._commit(new, expected, "commands", {"message": body.get("message"),
                                                            "ops": [c.get("op") for c in body["commands"]][:50], "results": results[:50]})
@@ -639,6 +746,10 @@ class CorridorService:
 
 def _summary(result: dict) -> dict:
     return {"blockers": result["blockers"], "warnings": result["warnings"]}
+
+
+def _pool_source_issue(exc):
+    return {"code": exc.code, "path": exc.pointer, "message": str(exc)}
 
 
 class CorridorRoutes:

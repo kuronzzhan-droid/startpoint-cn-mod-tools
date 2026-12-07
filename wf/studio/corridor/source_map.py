@@ -146,7 +146,11 @@ def check_workspace_target(workspace: dict, target: LoadedRuleTarget) -> dict:
 
 def project_effective_inputs(workspace: dict, source: RuleTarget) -> dict[str, bytes]:
     """Return prospective JSON bytes for C02/C12, including blocked diagnostic drafts."""
-    target = load_rule_target(source)
+    return project_loaded_inputs(workspace, load_rule_target(source))
+
+
+def project_loaded_inputs(workspace: dict, target: LoadedRuleTarget) -> dict[str, bytes]:
+    """Project using the same checked bytes for paired baseline and draft runs."""
     draft = check_workspace_target(workspace, target)
     result = {}
     for role, raw in target.raw_data.items():
