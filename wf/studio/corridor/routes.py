@@ -6,7 +6,8 @@ import re
 import threading
 
 from . import catalog, commands as cmds, diff as differ, effects as fx, encounters as enc, jsonio, release, rulesfields
-from .layout import MASTER_FILES, RUNTIME_FILES, load_config
+from .layout import MASTER_FILES, RUNTIME_FILES, RuleTarget, load_config
+from .source_map import check_workspace_target, load_rule_target
 from .store import ConflictError, CorridorStore, StoreError
 from .trial import Trial
 from .validate import validate
@@ -36,11 +37,12 @@ def forbidden_roots() -> list:
 
 
 class CorridorService:
-    def __init__(self, app, config=None, trial_runner=None):
+    def __init__(self, app, config=None, trial_runner=None, *, rule_target: RuleTarget | None = None):
         self.app = app
         self._config = config
         self._config_error = None
         self._trial_runner = trial_runner
+        self._rule_target = rule_target
         self._validation_cache: dict = {}
         self._lock = threading.Lock()
         if config is None:
@@ -48,6 +50,7 @@ class CorridorService:
                 self._config = load_config(app.ops.store.root / "rogue-corridor")
             except (ValueError, OSError) as exc:
                 self._config_error = str(exc)
+        self._store = CorridorStore(self._config.store) if self._config else None
 
     # -- context ------------------------------------------------------------
     @property
@@ -58,7 +61,9 @@ class CorridorService:
 
     @property
     def store(self) -> CorridorStore:
-        return CorridorStore(self.cfg.store)
+        if self._store is None:
+            raise StoreError(self._config_error or ("还没配置深渊回廊编辑：" + SETUP_HINT))
+        return self._store
 
     def master(self):
         paths = {spec.key: self.cfg.source_path(spec) for spec in MASTER_FILES}
@@ -75,18 +80,22 @@ class CorridorService:
         master = self.master()
         upstream = self.upstream_changes(ws)
         key = (jsonio.digest(ws), master.tier_sha, master.soul_sha, ws["revision"], tuple(upstream))
-        with self._lock:
-            if key in self._validation_cache:
-                return self._validation_cache[key]
-        result = validate(ws, master, self.base_workspace())
+        # Rule targets must reread locked bytes even for the same draft revision.
+        if self._rule_target is None:
+            with self._lock:
+                if key in self._validation_cache:
+                    return self._validation_cache[key]
+        result = validate(ws, master, self.base_workspace(), rule_target=self._rule_target)
         if upstream:
             result["findings"].append({"code": "W-012", "severity": "warning", "pointer": "/source/runtime_files_sha256",
                                        "entity_type": "source", "entity_id": None, "related_ids": upstream,
                                        "message": "源文件在导入后被改动（编辑台不会覆盖源文件）：" + "、".join(upstream),
-                                       "suggested_fix": "需要吸收上游改动时用「重新从源文件导入」（会先自动快照）"})
+                                       "suggested_fix": ("需要吸收上游改动时用「重新从源文件导入」" if self._rule_target
+                                                         else "需要吸收上游改动时用「重新从源文件导入」（会先自动快照）")})
             result["warnings"] += 1
-        with self._lock:
-            self._validation_cache = {key: result}
+        if self._rule_target is None:
+            with self._lock:
+                self._validation_cache = {key: result}
         return result
 
     def upstream_changes(self, ws) -> list[str]:
@@ -427,13 +436,16 @@ class CorridorService:
         store = self.store
         expected = self._expected(body)
         with store.lock:
+            store.check_revision(expected)
             previous = store.load() if store.exists() else None
-            if previous is not None:
+            if previous and "rule_target" in previous["source"] and self._rule_target is None:
+                raise StoreError("该草稿需要审定规则输入锁")
+            ws, raws = import_from_sources(self.cfg, previous, rule_target=self._rule_target)
+            if previous is not None and self._rule_target is None:
                 store.snapshot(previous, "重新导入前自动快照", kind="auto")
-            ws, raws = import_from_sources(self.cfg, previous)
             store.write_base(raws)
             jsonio.atomic_write(store.base_dir / "workspace.json", dump({**ws, "revision": 0}))
-            saved = store.save(ws, expected if previous is not None else None, "import.source",
+            saved = store.save(ws, expected, "import.source",
                                {"files": sorted(raws), "label": ws["source"]["import_label"]})
         result = self.validation(saved)
         return {"revision": saved["revision"], "validation": _summary(result)}
@@ -449,16 +461,24 @@ class CorridorService:
         store = self.store
         expected = self._expected(body)
         with store.lock:
+            store.check_revision(expected)
             current = store.load()
-            store.snapshot(current, "导入工作区前自动快照", kind="auto")
+            keys = ("runtime_files_sha256", "tier_table_sha256", "soul_catalog_sha256", "rule_target")
+            if any(doc["source"].get(key) != current["source"].get(key) for key in keys):
+                raise ConflictError("待导入草稿的源基底与当前工作区不符，请先确认基底")
+            if "rule_target" in doc["source"] or "effective_inputs" in doc["data"]:
+                if self._rule_target is None:
+                    raise StoreError("该草稿需要审定规则输入锁")
+                check_workspace_target(doc, load_rule_target(self._rule_target))
+            else:
+                store.snapshot(current, "导入工作区前自动快照", kind="auto")
             doc = json.loads(json.dumps(doc))
             # IDs never come back: keep every reserved ID and tombstone we already know.
             for key in ("reserved_relic_ids", "reserved_event_ids", "reserved_option_ids"):
                 doc["lifecycle"][key] = list(dict.fromkeys(current["lifecycle"][key] + doc["lifecycle"][key]))
             known = {(t["kind"], t["id"]) for t in doc["lifecycle"]["tombstones"]}
-            alive = {("relic", r.get("relic_id")) for r in doc["data"]["relics"]} | {("event", e.get("event_id")) for e in doc["data"]["events"]}
             doc["lifecycle"]["tombstones"] += [t for t in current["lifecycle"]["tombstones"]
-                                               if (t["kind"], t["id"]) not in known and (t["kind"], t["id"]) not in alive]
+                                               if (t["kind"], t["id"]) not in known]
             saved = store.save(doc, expected, "import.workspace", {"revision_in_file": body["workspace"].get("revision")})
         return {"revision": saved["revision"], "validation": _summary(self.validation(saved))}
 
@@ -492,6 +512,8 @@ class CorridorService:
             ws = store.load()
             if ws["revision"] != expected:
                 raise ConflictError(f"工作区已被改动（当前 revision {ws['revision']}），请刷新后重新构建")
+            if "rule_target" in ws["source"] or "effective_inputs" in ws["data"]:
+                raise StoreError("审定规则草稿须走 Unity 回廊投影导出")
             result = self.validation(ws)
             manifest = release.build(store, self.cfg, ws, result, message)
             if not manifest.get("reused"):
@@ -512,6 +534,7 @@ class CorridorService:
         store = self.store
         expected = self._expected(body)
         with store.lock:
+            store.check_revision(expected)
             current = store.load()
             snap = store.load_snapshot(sid)
             store.snapshot(current, f"恢复 {sid} 前自动快照", kind="auto")

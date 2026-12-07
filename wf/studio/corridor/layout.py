@@ -12,6 +12,7 @@ Relative values resolve against ``wf_root``. Nothing here creates files.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -50,6 +51,15 @@ MANIFEST_FILE = "content_manifest.json"
 BY_KEY = {f.key: f for f in RUNTIME_FILES + MASTER_FILES}
 
 TRIAL_PORTS = (18011, 18013)
+
+
+@dataclass(frozen=True)
+class RuleTarget:
+    """Explicit source lock, reviewed metadata and file resolver provided by the integrator."""
+
+    rules_lock: Path
+    metadata: Path
+    resolve_input: Callable[[str], Path]
 
 
 @dataclass(frozen=True)
