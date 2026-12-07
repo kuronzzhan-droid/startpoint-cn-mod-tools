@@ -1,6 +1,61 @@
 """One operation registry shared by HTTP, CLI and persisted boss draft replay."""
 from __future__ import annotations
 
+from copy import deepcopy
+from importlib import import_module
+
+
+STAGE_COMPILERS = {
+    "stage_encounter": "wf.boss.stage_encounter",
+    "stage_phases": "wf.boss.stage_phases",
+    "stage_objects": "wf.boss.stage_objects",
+    "stage_rewards": "wf.boss.stage_rewards",
+    "stage_shop": "wf.boss.stage_shop",
+    "stage_practice": "wf.boss.stage_practice",
+    "stage_activity": "wf.boss.stage_activity",
+}
+
+
+def replay_stage(base, quest, requests, *, server_dir, reserved):
+    from .drafts import validate
+    from wf.boss.stage_draft import StageState, allocate_stage
+
+    state = StageState(base, server_dir=server_dir)
+    if not requests or requests[0]["operation"] != "create_stage":
+        raise ValueError("create_stage must be the first operation in a stage draft")
+    create, *operations = requests
+    validate(create, "stageCreateRequest")
+    if quest != "new" and "stage:" + create.get("questId", "") != quest:
+        raise ValueError("stage draft identity mismatch")
+    ids = allocate_stage(state, create.get("questId"), reserved)
+    create["questId"] = ids["quest"]
+
+    checks = []
+    for request in operations:
+        apply_stage_operation(state, ids, request, checks)
+    return state, "stage:" + ids["quest"], checks, ids
+
+
+def apply_stage_operation(state, ids, request, checks):
+    from .boss import BossRulesRejected
+    from .drafts import validate
+    from wf.boss.stage_draft import StageInputs, merge_delta
+
+    validate(request, "stageOperationRequest")
+    name = STAGE_COMPILERS[request["operation"]]
+    try:
+        module = import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name != name:
+            raise
+        raise ValueError(f"{request['operation']} compiler is pending integration") from exc
+    inputs = StageInputs(state.raw, state.readonly_table, state.server)
+    delta = module.compile_stage(inputs, ids.copy(), deepcopy(request["spec"]))
+    merge_delta(state, ids, delta)
+    checks.extend(delta.checks)
+    if any(check["blocking"] for check in delta.checks):
+        raise BossRulesRejected("stage domain rules rejected the candidate", checks, ids)
+
 
 def apply_operation(state, quest, request, *, reserved):
     operation = request["operation"]

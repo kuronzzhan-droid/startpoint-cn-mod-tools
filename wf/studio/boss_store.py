@@ -1,11 +1,78 @@
 """Boss-only draft storage; kind-qualified selectors never become directory paths."""
+import json
+from pathlib import Path
+
 from wf.boss.identity import safe_id, from_directory
+from wf.paths import REPOSITORY
+
+from .cache_locks import KeyedLocks
 from .drafts import DraftStore, DraftError, default_root, validate
 
 
+_WRITES = KeyedLocks()
+
+
 class BossDraftStore(DraftStore):
-    def __init__(self, root=None):
+    def __init__(self, root=None, *, delivery_roots=None):
         super().__init__(root if root is not None else default_root() / "boss")
+        self.delivery_roots = tuple(delivery_roots) if delivery_roots is not None else (
+            REPOSITORY / "work/studio-deliveries/boss",
+            REPOSITORY / "work/studio-deliveries/scenes",
+            REPOSITORY / "work/studio-exports",
+        )
+
+    def write_transaction(self):
+        return _WRITES.hold(self.root.resolve())
+
+    def stage_reservations(self, except_quest):
+        used = {"quests": set(), "rewards": set()}
+
+        def reserve(quest, request):
+            if request["operation"] == "create_stage":
+                used["quests"].add(request["questId"])
+                used["rewards"].add(request["questId"])
+            elif request["operation"] == "create_shared":
+                used["quests"].add(quest)
+                used["rewards"].add(str(12_200_000 + int(request["ids"]["event"])))
+
+        def reserve_draft(draft):
+            quest = draft.get("characterId")
+            for change in draft.get("changes", []):
+                if change.get("kind") == "boss":
+                    for request in change["params"]["requests"][:1]:
+                        reserve(quest, request)
+
+        def reserve_scene(draft):
+            from wf.boss.schema import SCORE_REWARD, RARE_SCORE_REWARD
+
+            payload = draft.get("payload", {})
+            if payload.get("creation"):
+                used["quests"].update(tier["quest"] for tier in payload["tiers"])
+                used["rewards"].update(entry["path"][0] for entry in payload["creation"]["tableTargets"]
+                                       if entry["logical"] in (SCORE_REWARD, RARE_SCORE_REWARD))
+
+        for entry in self.characters():
+            quest = entry["characterId"]
+            if quest != except_quest:
+                draft = self.load(quest)
+                if draft is not None:
+                    reserve_draft(draft)
+        for filename in sorted((self.root.parent / "scenes").glob("*/changeset.json")):
+            reserve_scene(_read_reservation(filename))
+        for root in self.delivery_roots:
+            root = Path(root)
+            for filename in sorted(root.glob("*/inputs/draft.json")):
+                draft = _read_reservation(filename)
+                if draft.get("subjectKind") == "boss" and draft.get("characterId") != except_quest:
+                    reserve_draft(draft)
+                reserve_scene(draft)
+            for filename in sorted(root.glob("*/export.json")):
+                exported = _read_reservation(filename)
+                quest = exported.get("subjectId", "")
+                if exported.get("kind") == "boss" and quest.startswith("stage:") and quest != except_quest:
+                    safe_id(quest)
+                    reserve(quest, {"operation": "create_stage", "questId": quest.split(":")[1]})
+        return used
 
     def directory(self, cid):
         try:
@@ -28,6 +95,7 @@ class BossDraftStore(DraftStore):
                 raise DraftError("boss draft identity / namespace mismatch")
             if any(change["kind"] != "boss" or change["target"]["quest"] != cid for change in draft["changes"]):
                 raise DraftError("boss draft contains a foreign change target")
+            _validate_stage_identity(cid, draft)
         return draft
 
     def load_or_new(self, cid, code, base_view):
@@ -37,6 +105,8 @@ class BossDraftStore(DraftStore):
         if draft.get("subjectKind", "boss") != "boss":
             raise DraftError("boss and character draft namespaces cannot be mixed")
         draft["subjectKind"] = "boss"
+        if cid.startswith("stage:") and not draft["changes"]:
+            draft["baseView"] = base_view
         return draft
 
     def _write(self, cid, changeset):
@@ -45,7 +115,18 @@ class BossDraftStore(DraftStore):
                 or any(c.get("kind") != "boss" or c.get("target", {}).get("quest") != cid
                        for c in changeset.get("changes", []))):
             raise DraftError("boss draft identity / namespace mismatch")
-        super()._write(cid, changeset)
+        _validate_stage_identity(cid, changeset)
+        if not cid.startswith("stage:"):
+            return super()._write(cid, changeset)
+        directory = self.directory(cid)
+        existed = directory.exists()
+        try:
+            super()._write(cid, changeset)
+        except OSError:
+            (directory / "changeset.json.tmp").unlink(missing_ok=True)
+            if not existed and directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+            raise
 
     def characters(self):
         result = []
@@ -61,3 +142,27 @@ class BossDraftStore(DraftStore):
                 result.append({"characterId": cid, "code": draft["code"], "changes": len(draft["changes"]),
                                "updatedAt": draft["updatedAt"], "savedAt": draft["savedAt"]})
         return result
+
+
+def _read_reservation(filename):
+    try:
+        return json.loads(filename.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}  # A concurrently removed local delivery no longer reserves an ID.
+
+
+def _validate_stage_identity(cid, draft):
+    changes = draft["changes"]
+    if not changes:
+        return
+    if cid.startswith("stage:") and len(changes) != 1:
+        raise DraftError("stage draft must have one replay sequence")
+    for change in changes:
+        first, *tail = change["params"]["requests"]
+        if cid.startswith("stage:"):
+            if (first["operation"] != "create_stage" or "stage:" + first.get("questId", "") != cid
+                    or any(not req["operation"].startswith("stage_") for req in tail)):
+                raise DraftError("stage draft replay identity mismatch")
+        elif any(req["operation"] == "create_stage" or req["operation"].startswith("stage_")
+                 for req in (first, *tail)):
+            raise DraftError("stage operations require an independent stage identity")
