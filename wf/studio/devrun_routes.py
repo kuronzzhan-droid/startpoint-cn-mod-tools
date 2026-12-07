@@ -1,4 +1,4 @@
-"""HTTP routes for Unity DevRun (validate, simulate, in-game battle, status, presets)."""
+"""HTTP routes for Unity DevRun and local release inputs."""
 from __future__ import annotations
 
 import re
@@ -56,6 +56,7 @@ class DevRunRoutes:
             tables=tables,
             no_l2=bool(body.get("noL2") or body.get("no_l2")),
             no_l3=bool(body.get("noL3") or body.get("no_l3")),
+            force=body.get("force") is True,
         ))
 
     def simulate(self, query, body):
@@ -82,6 +83,25 @@ class DevRunRoutes:
         spec = body.get("spec")
         return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec))
 
+    def export(self, query, body):
+        from .devrun_export import export_draft
+        kind, subject_id = self._subject(body)
+        revision = body.get("revision")
+        if revision is not None and (type(revision) is not int or revision < 0):
+            raise DraftError("revision 必须是非负整数")
+        try:
+            return self._run(lambda: export_draft(
+                self.app, self.service.config(), kind, subject_id, revision=revision))
+        except (ValueError, OSError) as exc:
+            raise DraftError(str(exc)) from exc
+
+    def open_export(self, query, body):
+        from .devrun_export import open_export_directory
+        try:
+            return self._run(lambda: open_export_directory(body.get("exportId")))
+        except OSError as exc:
+            raise DraftError(f"打开输出目录失败：{exc}") from exc
+
     def job(self, query, job_id: str):
         from .server import error, json_response
         snapshot = self.service.get_job(job_id)
@@ -101,6 +121,8 @@ class DevRunRoutes:
             ("POST", re.compile(r"^/api/devrun/validate$"), self.validate),
             ("POST", re.compile(r"^/api/devrun/simulate$"), self.simulate),
             ("POST", re.compile(r"^/api/devrun/battle$"), self.battle),
+            ("POST", re.compile(r"^/api/devrun/export$"), self.export),
+            ("POST", re.compile(r"^/api/devrun/export/open$"), self.open_export),
             ("GET", re.compile(r"^/api/devrun/jobs/(?P<job_id>[A-Za-z0-9_-]+)$"), self.job),
             ("POST", re.compile(r"^/api/devrun/jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel$"), self.cancel),
         ]

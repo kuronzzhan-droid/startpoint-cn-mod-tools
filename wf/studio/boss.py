@@ -269,7 +269,8 @@ class BossEditor:
         try:
             state, identity, requests, checks, _ = self._state(quest)
             from .boss_dispatch import draft_weapons
-            document = BossReader(StudioSource(state)).show(identity)
+            reader = BossReader(StudioSource(state))
+            document = reader.show(identity)
             if not requests:
                 from wf.rules.multiplayer import check_multiplayer
                 checks.extend(check_multiplayer(document, state))
@@ -279,6 +280,8 @@ class BossEditor:
                           "data": inspect_section(state, document, section, requests),
                           "checks": checks, "runtime": "未执行"}
             else:
+                from .boss_hp import add_quest_hp
+                add_quest_hp(document, reader)
                 result = {"questId": identity, "boss": document,
                           "draftWeapons": draft_weapons(state, requests),
                           "changeset": self.store.load(identity), "checks": checks,

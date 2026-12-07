@@ -27,28 +27,6 @@ function enemyElementName(e: BossEnemy, fallback: string | null): string {
 
 const MODE_TEXT: Record<string, string> = { single: "单人", multi: "协力", both: "通用" };
 
-function estimateEnemyHp(e: BossEnemy, doc: BossDoc): { value: number; isBase: boolean } | null {
-  const multRaw = e.kind === "boss" ? doc.quest.fields.hp_boss : doc.quest.fields.hp_zako;
-  const mult = Number(multRaw);
-  const scale = Number.isFinite(mult) && mult > 0 ? mult : 1;
-  // boss_level row: c1=curve name, c2=base HP parameter, c3=curve multiplier.
-  const levelRow = e.boss_level?.row;
-  if (levelRow && levelRow.length >= 3) {
-    const base = Number(levelRow[2]);
-    const coef = Number(levelRow[3]);
-    if (Number.isFinite(base) && base > 0) {
-      const c = Number.isFinite(coef) && coef > 0 ? coef : 1;
-      return { value: Math.round(base * c * scale), isBase: true };
-    }
-  }
-  const colCandidates = e.kind === "boss" ? [4, 3, 2] : [2, 3, 4];
-  for (const idx of colCandidates) {
-    const n = Number(cell(e.row, idx));
-    if (Number.isFinite(n) && n >= 100) return { value: Math.round(n * scale), isBase: false };
-  }
-  return null;
-}
-
 function shortMoveName(path: string): string {
   return path.split("/").pop()?.replace(/^boss_[^$]*\$/, "") ?? path;
 }
@@ -128,22 +106,6 @@ export function BossStageOverview({
     });
   }, [doc, behavior.data]);
 
-  const totalHp = useMemo(() => {
-    let sum = 0;
-    let known = 0;
-    let baseOnly = true;
-    for (const e of doc.enemies) {
-      if (e.mode === "multi") continue; // avoid double-counting single+multi duplicates
-      const hp = estimateEnemyHp(e, doc);
-      if (hp !== null) {
-        sum += hp.value;
-        known++;
-        if (!hp.isBase) baseOnly = false;
-      }
-    }
-    return known > 0 ? { value: sum, baseOnly } : null;
-  }, [doc]);
-
   return (
     <div class="boss-stage-overview">
       {isBothBoss ? (
@@ -152,9 +114,9 @@ export function BossStageOverview({
 
       <div class="bso-summary" aria-label="关卡汇总">
         <div class="bso-stat">
-          <span class="bso-stat-label">{totalHp?.baseOnly ? "总 HP 系数" : "总 HP"}</span>
+          <span class="bso-stat-label">{doc.total_hp === undefined ? "总 HP 系数" : "总 HP"}</span>
           <span class="bso-stat-val">
-            {totalHp !== null ? formatNumberCompact(totalHp.value)
+            {doc.total_hp !== undefined ? formatNumberCompact(doc.total_hp)
               : present(doc.quest.fields.hp_boss) ? `×${doc.quest.fields.hp_boss}` : "—"}
           </span>
         </div>
@@ -200,7 +162,6 @@ export function BossStageOverview({
                     </button>
                   ) : enemies.map((e, i) => {
                     const el = enemyElementName(e, element);
-                    const hp = estimateEnemyHp(e, doc);
                     return (
                       <button
                         type="button"
@@ -216,7 +177,7 @@ export function BossStageOverview({
                             <span>{MODE_TEXT[e.mode] ?? e.mode}</span>
                             <span>{e.kind === "boss" ? "Boss" : "杂兵"}</span>
                             <span class="mono">Lv{e.level}</span>
-                            {hp !== null ? <span class="mono">{hp.isBase ? "HP系数" : "HP"} {formatNumberCompact(hp.value)}</span> : null}
+                            {e.max_hp !== undefined ? <span class="mono">HP {formatNumberCompact(e.max_hp)}</span> : null}
                             <span class="mono">{e.code}</span>
                           </span>
                         </div>

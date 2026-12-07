@@ -120,6 +120,20 @@ export interface ValidationReport {
   revision?: number | null;
 }
 
+export type ExportDestination = "overlay" | "full" | "server";
+export type ExportFlag = "certificate" | "battle";
+
+export interface DevRunExport {
+  exportId: string;
+  output: string;
+  files: {
+    logicalPath: string;
+    destination: ExportDestination;
+    flags: ExportFlag[];
+  }[];
+  counts: Record<ExportDestination, number>;
+}
+
 export interface DamageBreakdown {
   normalAttack: number;
   skill: number;
@@ -299,8 +313,12 @@ export const devrunApi = {
   },
   lastSimulate: (kind: DevRunKind, id: string, signal?: AbortSignal) =>
     get<{ last: LastSimulateEntry | null }>(`/api/devrun/last-simulate?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, signal),
-  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[] }, signal?: AbortSignal) =>
+  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
     postDevRun<ValidationReport>("/api/devrun/validate", body, signal),
+  exportDraft: (body: { kind: DevRunKind; id: string; revision?: number | null }, signal?: AbortSignal) =>
+    postDevRun<DevRunExport>("/api/devrun/export", body, signal),
+  openExport: (exportId: string, signal?: AbortSignal) =>
+    postDevRun<{ ok: boolean }>("/api/devrun/export/open", { exportId }, signal),
   simulate: (body: {
     kind: DevRunKind;
     id: string;
@@ -357,12 +375,18 @@ export function parseIssueRowKey(rowKey: string): { key: string; rowIndex: numbe
   return { key: trimmed, rowIndex: null, level: null };
 }
 
+function compactUnit(value: number): { divisor: number; suffix: string; digits: number } | null {
+  const abs = Math.abs(value);
+  if (abs >= 1e9) return { divisor: 1e9, suffix: "B", digits: 2 };
+  if (abs >= 1e6) return { divisor: 1e6, suffix: "M", digits: 2 };
+  if (abs >= 1e4) return { divisor: 1e3, suffix: "k", digits: 1 };
+  return null;
+}
+
 export function formatNumberCompact(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  const abs = Math.abs(value);
-  if (abs >= 1e9) return (value / 1e9).toFixed(2) + "B";
-  if (abs >= 1e6) return (value / 1e6).toFixed(2) + "M";
-  if (abs >= 1e4) return (value / 1e3).toFixed(1) + "k";
+  const unit = compactUnit(value);
+  if (unit) return (value / unit.divisor).toFixed(unit.digits) + unit.suffix;
   if (Number.isInteger(value)) return value.toLocaleString("en-US");
   return value.toFixed(1);
 }
@@ -376,14 +400,17 @@ export type DeltaTone = "good" | "bad" | "neutral";
 
 export function formatDelta(
   delta: number | null | undefined,
-  opts: { lowerIsBetter?: boolean; kind: "pct" | "ms" | "damage" | "count" },
+  opts: { lowerIsBetter?: boolean; kind: "pct" | "ms" | "damage" | "count";
+    current?: number | null; baseline?: number | null },
 ): { text: string; tone: DeltaTone } {
   if (delta === null || delta === undefined || !Number.isFinite(delta)) {
     return { text: "—", tone: "neutral" };
   }
-  const eps = opts.kind === "pct" ? 1e-4 : opts.kind === "ms" ? 50 : 0.05;
+  const eps = opts.kind === "pct" ? 1e-4 : opts.kind === "ms" ? 50 : opts.kind === "damage" ? Number.EPSILON : 0.05;
   if (Math.abs(delta) < eps) {
-    return { text: "±0", tone: "neutral" };
+    const text = opts.kind === "ms" ? "±0.0s"
+      : opts.kind === "damage" && opts.baseline ? "±0 (0.00%)" : "±0";
+    return { text, tone: "neutral" };
   }
   const positive = delta > 0;
   const sign = positive ? "+" : "";
@@ -391,7 +418,17 @@ export function formatDelta(
   let text: string;
   if (opts.kind === "pct") text = `${sign}${(delta * 100).toFixed(1)}%`;
   else if (opts.kind === "ms") text = `${sign}${(delta / 1000).toFixed(1)}s`;
-  else if (opts.kind === "damage") text = `${sign}${formatNumberCompact(delta)}`;
+  else if (opts.kind === "damage") {
+    const unit = compactUnit(opts.current ?? delta);
+    const scaled = delta / (unit?.divisor ?? 1);
+    // Keep the card's unit and enough precision for small nonzero changes.
+    const digits = Math.min(12, Math.max(unit?.digits ?? 0, -Math.floor(Math.log10(Math.abs(scaled)))));
+    text = `${sign}${scaled.toLocaleString("en-US", { minimumFractionDigits: unit?.digits ?? 0,
+      maximumFractionDigits: Math.max(1, digits) })}${unit?.suffix ?? ""}`;
+    if (opts.baseline != null && opts.baseline > 0) {
+      text += ` (${sign}${(delta / opts.baseline * 100).toFixed(2)}%)`;
+    }
+  }
   else text = `${sign}${delta.toFixed(2)}`;
   return { text, tone: good ? "good" : "bad" };
 }

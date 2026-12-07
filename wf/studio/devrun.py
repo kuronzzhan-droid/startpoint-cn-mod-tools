@@ -91,6 +91,18 @@ class MaterializedDraft:
     revision: int | None = None
 
 
+@dataclass
+class CompiledDevDraft:
+    kind: str
+    subject_id: str
+    name: str
+    revision: int | None
+    members: dict[str, bytes]
+    servers: dict[str, bytes]
+    server_before: dict[str, str]
+    member_before: dict[str, str] = field(default_factory=dict)
+
+
 def _now_iso() -> str:
     return _dt.datetime.now().astimezone().replace(microsecond=0).isoformat()
 
@@ -403,19 +415,15 @@ def _resolve_subject(app, kind: str, subject_id: str):
     raise DraftError(f"不支持的草稿类型：{kind}")
 
 
-def materialize_dev_data(app, kind: str, subject_id: str, *,
-                         dev_data_root: Path | None = None) -> MaterializedDraft:
-    """Fast path: compile current draft and diff-sync changed client files into work/dev-data/<name>."""
+def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
+    """Resolve one draft revision for trial runs and local Unity export."""
     canonical_id, store, changeset = _resolve_subject(app, kind, subject_id)
     draft_name = _safe_draft_name(kind, canonical_id)
-    root_dir = (dev_data_root or DEFAULT_DEV_DATA_ROOT).resolve()
-    target_dir = (root_dir / draft_name).resolve()
-    if not target_dir.is_relative_to(root_dir):
-        raise DraftError("开发数据目录越界")
-
     desired: dict[str, bytes] = {}
+    member_before: dict[str, str] = {}
+    servers, server_before = {}, {}
     if changeset and changeset.get("changes"):
-        compiled = compile_draft(
+        members, servers, server_before, _, _ = compile_draft(
             app.source,
             store,
             changeset,
@@ -423,7 +431,6 @@ def materialize_dev_data(app, kind: str, subject_id: str, *,
             client_profile=False,
             provides=None,
         )
-        members = compiled[0]
         # Prefer "common" over other roots when the same logical path appears more than once.
         ordered = sorted(members.items(), key=lambda item: (0 if item[0][0] == "common" else 1, item[0][1]))
         for (root, logical), raw in ordered:
@@ -435,6 +442,21 @@ def materialize_dev_data(app, kind: str, subject_id: str, *,
                 rel = f"production_en/{rel}"
             if rel not in desired:
                 desired[rel] = raw
+                if before is not None:
+                    member_before[rel] = hashlib.sha256(before).hexdigest()
+    return CompiledDevDraft(kind, canonical_id, draft_name, (changeset or {}).get("revision"),
+                            desired, servers, server_before, member_before)
+
+
+def materialize_dev_data(app, kind: str, subject_id: str, *,
+                         dev_data_root: Path | None = None) -> MaterializedDraft:
+    """Diff-sync changed client files into work/dev-data/<name>."""
+    draft = compile_dev_draft(app, kind, subject_id)
+    root_dir = (dev_data_root or DEFAULT_DEV_DATA_ROOT).resolve()
+    target_dir = (root_dir / draft.name).resolve()
+    if not target_dir.is_relative_to(root_dir):
+        raise DraftError("开发数据目录越界")
+    desired = draft.members
 
     target_dir.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
@@ -486,15 +508,15 @@ def materialize_dev_data(app, kind: str, subject_id: str, *,
 
     return MaterializedDraft(
         kind=kind,
-        subject_id=canonical_id,
-        draft_name=draft_name,
+        subject_id=draft.subject_id,
+        draft_name=draft.name,
         dev_data_dir=target_dir,
         draft_hash=digest.hexdigest()[:24],
         files=sorted(desired.keys()),
         written=written,
         unchanged=unchanged,
         deleted=deleted,
-        revision=(changeset or {}).get("revision"),
+        revision=draft.revision,
     )
 
 
@@ -732,7 +754,8 @@ class DevRunService:
         return args
 
     def validate(self, kind: str, subject_id: str, *, all_tables: bool = False,
-                 tables: list[str] | None = None, no_l2: bool = False, no_l3: bool = False) -> dict[str, Any]:
+                 tables: list[str] | None = None, no_l2: bool = False, no_l3: bool = False,
+                 force: bool = False) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
         canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
@@ -750,9 +773,10 @@ class DevRunService:
                 "noL3": bool(no_l3),
                 "wfcheck": str(wfcheck),
             })
-            hit = self._cache_get(cache_key)
+            hit = None if force else self._cache_get(cache_key)
             if hit is not None:
                 hit["cached"] = True
+                hit["revision"] = mat.revision
                 return hit
 
             cmd = [

@@ -39,6 +39,14 @@ test("formatDelta respects lowerIsBetter for clearTime and deathCount", () => {
   assert.deepEqual(zero, { text: "±0", tone: "neutral" });
 });
 
+test("damage delta uses the current metric's unit and the baseline percentage", () => {
+  assert.deepEqual(devrunApi.formatDelta(777, { kind: "damage", current: 5770777, baseline: 5770000 }),
+    { text: "+0.0008M (+0.01%)", tone: "good" });
+  assert.deepEqual(devrunApi.formatDelta(-1234, { kind: "damage", current: 48766, baseline: 50000 }),
+    { text: "-1.2k (-2.47%)", tone: "bad" });
+  assert.equal(devrunApi.formatDelta(-10, { kind: "ms", lowerIsBetter: true }).text, "±0.0s");
+});
+
 test("aggregateBreakdown and aggregateByCharacter compute shares and sorted character deltas", () => {
   const runs = [
     {

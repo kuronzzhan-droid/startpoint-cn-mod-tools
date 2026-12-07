@@ -11,52 +11,35 @@ const LAYER_LABEL: Record<string, string> = {
   L3: "脚本",
 };
 
-export function ValidateCard({
-  kind,
-  subjectId,
-  draftListenKey,
-  status,
-  onIssueCountChange,
-  onLocateIssue,
-}: {
-  kind: DevRunKind;
-  subjectId: string;
-  draftListenKey: string;
-  status: DevRunStatus | null;
-  onIssueCountChange: (count: number) => void;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
-}) {
+export function useDevRunValidation(kind: DevRunKind, subjectId: string, draftListenKey: string) {
   const [state, setState] = useState<"idle" | "running" | "ok" | "error">("idle");
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
-  const wfAvailable = status ? status.wfcheck.available : true;
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const runValidate = (allTables: boolean) => {
+  const runValidate = async (allTables: boolean, force = false) => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
     const seq = ++seqRef.current;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setState("running");
     setErrorMsg(null);
-    devrunApi.validate({ kind, id: subjectId, allTables }, controller.signal).then(
-      (res) => {
-        if (seq !== seqRef.current) return;
-        setReport(res);
-        const count = res.issues?.length ?? 0;
-        setState(res.ok && count === 0 ? "ok" : "error");
-        setExpanded({});
-        onIssueCountChange(count);
-      },
-      (err: Error) => {
-        if (seq !== seqRef.current || err.name === "AbortError") return;
-        setErrorMsg(err.message);
-        setState("error");
-        onIssueCountChange(0);
-      },
-    );
+    try {
+      const res = await devrunApi.validate({ kind, id: subjectId, allTables, force }, controller.signal);
+      if (seq !== seqRef.current) return;
+      setReport(res);
+      setState(res.ok && res.issues.length === 0 ? "ok" : "error");
+      return res;
+    } catch (err) {
+      if (seq !== seqRef.current || controller.signal.aborted) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setReport(null);
+      setState("error");
+    }
   };
 
   // Reset when switching subject.
@@ -66,27 +49,34 @@ export function ValidateCard({
     setState("idle");
     setReport(null);
     setErrorMsg(null);
-    setExpanded({});
-    onIssueCountChange(0);
   }, [kind, subjectId]);
 
   // Auto-run 1.5s after draft save (onDraftChange).
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | null = null;
     const unsubscribe = onDraftChange((changed) => {
       if (changed !== draftListenKey) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        runValidate(false);
-      }, 1500);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => runValidate(false), 1500);
     });
     return () => {
-      if (timer) clearTimeout(timer);
+      if (timerRef.current) clearTimeout(timerRef.current);
       unsubscribe();
       abortRef.current?.abort();
     };
   }, [kind, subjectId, draftListenKey]);
 
+  return { state, report, errorMsg, runValidate };
+}
+
+export function ValidateCard({ validation, status, onLocateIssue }: {
+  validation: ReturnType<typeof useDevRunValidation>;
+  status: DevRunStatus | null;
+  onLocateIssue?: (issue: ValidationIssue) => boolean;
+}) {
+  const { state, report, errorMsg, runValidate } = validation;
+  const [expanded, setExpanded] = useState<Record<number, boolean>>({});
+  useEffect(() => setExpanded({}), [report]);
+  const wfAvailable = status ? status.wfcheck.available : true;
   const issues = report?.issues ?? [];
   const elapsed = report?.timing?.total_ms;
 

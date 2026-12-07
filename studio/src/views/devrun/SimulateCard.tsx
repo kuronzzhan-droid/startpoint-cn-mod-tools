@@ -357,7 +357,9 @@ export function SimulateCard({
               );
             })()}
             {(() => {
-              const d = formatDelta(cmp?.totalDamageMeanDelta, { kind: "damage" });
+              const d = formatDelta(cmp?.totalDamageMeanDelta, {
+                kind: "damage", current: sum.totalDamage?.mean, baseline: report.baseline_summary?.totalDamage?.mean,
+              });
               return (
                 <div class="devrun-metric">
                   <span class="devrun-metric-label">平均总伤害</span>

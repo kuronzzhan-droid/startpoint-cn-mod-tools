@@ -85,6 +85,35 @@
   border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--surface));
 }
+.devrun-chip.warn {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+.devrun-export-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.devrun-export-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.devrun-export-table th,
+.devrun-export-table td {
+  padding: 5px 4px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.devrun-export-table th:first-child { width: 55%; }
+.devrun-export-flag { margin-top: 4px; }
+.devrun-export-flag .small { display: block; }
+.devrun-export-path { overflow-wrap: anywhere; }
 .devrun-chip.running {
   color: var(--accent);
   border-color: var(--accent);

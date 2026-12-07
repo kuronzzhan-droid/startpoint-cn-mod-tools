@@ -72,6 +72,7 @@ export interface BossRecord {
 export interface ContentScope { kind: string; label: string; combat_content: boolean }
 
 export interface BossEnemy {
+  max_hp?: number;
   kind: "boss" | "zako";
   native_kind: string;
   code: string;
@@ -138,6 +139,7 @@ export interface BossQuest {
 }
 
 export interface BossDoc {
+  total_hp?: number;
   schema: string;
   version: string;
   quest: BossQuest;

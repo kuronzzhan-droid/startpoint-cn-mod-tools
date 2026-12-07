@@ -5,8 +5,9 @@ import {
   DevRunQuestOption, DevRunStatus, ValidationIssue,
 } from "../../devrunApi";
 import { BattleCard } from "./BattleCard";
+import { ExportCard } from "./ExportCard";
 import { PartyPresetMode, SimulateCard } from "./SimulateCard";
-import { ValidateCard } from "./ValidateCard";
+import { useDevRunValidation, ValidateCard } from "./ValidateCard";
 import "./devrun.css";
 
 /** True when viewport width <1280px: DevRunDock collapses to header button「试战」+ Drawer. */
@@ -50,7 +51,8 @@ export function DevRunDock({
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
-  const [issueCount, setIssueCount] = useState(0);
+  const validation = useDevRunValidation(kind, subjectId, draftListenKey);
+  const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
   const [party, setParty] = useState<DevBattlePartySpec | null>(null);
@@ -85,11 +87,8 @@ export function DevRunDock({
   return (
     <aside class={"devrun-dock" + (inDrawer ? " in-drawer" : "")} aria-label="试战栏">
       <ValidateCard
-        kind={kind}
-        subjectId={subjectId}
-        draftListenKey={draftListenKey}
+        validation={validation}
         status={status}
-        onIssueCountChange={setIssueCount}
         onLocateIssue={onLocateIssue}
       />
       <SimulateCard
@@ -117,6 +116,10 @@ export function DevRunDock({
         party={party}
         partyLabel={partyLabel}
       />
+      <ExportCard key={`${kind}:${subjectId}:${draftRevision}`} kind={kind} subjectId={subjectId}
+        validate={() => validation.runValidate(false, true)}
+        validating={validation.state === "running"}
+        hasIssues={issueCount > 0} />
     </aside>
   );
 }

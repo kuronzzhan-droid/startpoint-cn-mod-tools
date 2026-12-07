@@ -59,9 +59,9 @@ def test_route_table_dispatch():
         "import/source", "import/workspace", "commands", "validate", "build", "snapshots",
         r"snapshots/(?P<sid>s\d{4}-\d{8}T\d{6})/restore", "trial/apply", "trial/rollback",
         "trial/restore-original", "trial/stop", "trial/start")}
-    # Unity 开发试战与无头校验：只写 work/dev-data 与 work/dev-root，不改游戏表/测试服。
+    # Unity 开发试战、无头校验与本地导出。
     devrun_actions = {rf"^/api/devrun/{suffix}$" for suffix in (
-        "validate", "simulate", "battle", r"jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel")}
+        "validate", "simulate", "battle", "export", "export/open", r"jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel")}
     assert {("POST", pattern) for pattern in delivery_actions} <= set(routes)
     assert {("POST", pattern) for pattern in mode_actions} <= set(routes)
     assert {("POST", pattern) for pattern in scene_actions} <= set(routes)
