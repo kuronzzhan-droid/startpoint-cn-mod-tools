@@ -107,6 +107,7 @@ def _server_entries(draft, server_dir, root):
 
 def _report(document):
     rows = ["# 编辑台导出", "", f"草稿 `{document['draftName']}`，修订 {document['revision']}。",
+            f"候选 SHA-256 `{document['draftHash']}`。",
             "", "## 文件与去向", "", "| 逻辑路径 | 去向 | 标记 | 导出文件 |",
             "| --- | --- | --- | --- |"]
     for item in document["files"]:
@@ -128,10 +129,10 @@ def _report(document):
     return "\n".join(rows) + "\n"
 
 
-def export_draft(app, config, kind: str, subject_id: str, *, revision: int | None = None):
+def export_draft(app, config, kind: str, subject_id: str, *, revision: int | None = None,
+                 draft_hash: str | None = None):
     draft = compile_dev_draft(app, kind, subject_id)
-    if revision is not None and draft.revision != revision:
-        raise DraftError("草稿已更新，请重新校验并导出")
+    draft.require_binding(revision, draft_hash)
     if not draft.members and not draft.servers:
         raise DraftError("当前草稿没有可导出的改动")
 
@@ -164,7 +165,8 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
         warnings = [message for flag, message in WARNINGS.items() if any(flag in file["flags"] for file in files)]
         document = {"schema": "wf-studio-devrun-export/1", "exportId": target.name, "output": str(target),
                     "createdAt": now.isoformat(), "kind": kind, "subjectId": draft.subject_id,
-                    "draftName": draft.name, "revision": draft.revision, "files": files,
+                    "draftName": draft.name, "revision": draft.revision, "draftHash": draft.draft_hash,
+                    "files": files,
                     "counts": counts, "warnings": [*warnings, *base_warnings]}
         write_json(stage / "export.json", document)
         (stage / "EXPORT.md").write_text(_report(document), encoding="utf-8", newline="\n")

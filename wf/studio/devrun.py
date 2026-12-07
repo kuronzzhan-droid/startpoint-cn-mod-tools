@@ -101,6 +101,25 @@ class CompiledDevDraft:
     servers: dict[str, bytes]
     server_before: dict[str, str]
     member_before: dict[str, str] = field(default_factory=dict)
+    base_version: str = ""
+
+    @property
+    def draft_hash(self) -> str:
+        manifest = {
+            "draft": self.name,
+            "revision": self.revision,
+            "version": self.base_version,
+            "members": {path: hashlib.sha256(raw).hexdigest() for path, raw in self.members.items()},
+            "memberBefore": self.member_before,
+            "servers": {path: hashlib.sha256(raw).hexdigest() for path, raw in self.servers.items()},
+            "serverBefore": self.server_before,
+        }
+        return hashlib.sha256(_canonical_json(manifest).encode("utf-8")).hexdigest()
+
+    def require_binding(self, revision: int | None, draft_hash: str | None) -> None:
+        if ((revision is not None and revision != self.revision)
+                or (draft_hash is not None and draft_hash != self.draft_hash)):
+            raise DraftError("草稿已更新，请重新读取并校验当前候选")
 
 
 def _now_iso() -> str:
@@ -445,14 +464,21 @@ def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
                 if before is not None:
                     member_before[rel] = hashlib.sha256(before).hexdigest()
     return CompiledDevDraft(kind, canonical_id, draft_name, (changeset or {}).get("revision"),
-                            desired, servers, server_before, member_before)
+                            desired, servers, server_before, member_before,
+                            str(getattr(app.source, "version", "")))
 
 
 def materialize_dev_data(app, kind: str, subject_id: str, *,
-                         dev_data_root: Path | None = None) -> MaterializedDraft:
-    """Diff-sync changed client files into work/dev-data/<name>."""
+                         dev_data_root: Path | None = None,
+                         revision: int | None = None, draft_hash: str | None = None) -> MaterializedDraft:
+    """Diff-sync the requested candidate into work/dev-data/<name>."""
     draft = compile_dev_draft(app, kind, subject_id)
-    root_dir = (dev_data_root or DEFAULT_DEV_DATA_ROOT).resolve()
+    draft.require_binding(revision, draft_hash)
+    return _write_dev_data(draft, dev_data_root or DEFAULT_DEV_DATA_ROOT)
+
+
+def _write_dev_data(draft: CompiledDevDraft, root: Path) -> MaterializedDraft:
+    root_dir = root.resolve()
     target_dir = (root_dir / draft.name).resolve()
     if not target_dir.is_relative_to(root_dir):
         raise DraftError("开发数据目录越界")
@@ -497,21 +523,12 @@ def materialize_dev_data(app, kind: str, subject_id: str, *,
             except OSError:
                 pass
 
-    digest = hashlib.sha256()
-    digest.update(str(getattr(app.source, "version", "")).encode("utf-8"))
-    digest.update(b"\0")
-    for rel, raw in sorted(desired.items()):
-        digest.update(rel.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(hashlib.sha256(raw).digest())
-        digest.update(b"\0")
-
     return MaterializedDraft(
-        kind=kind,
+        kind=draft.kind,
         subject_id=draft.subject_id,
         draft_name=draft.name,
         dev_data_dir=target_dir,
-        draft_hash=digest.hexdigest()[:24],
+        draft_hash=draft.draft_hash,
         files=sorted(desired.keys()),
         written=written,
         unchanged=unchanged,
@@ -567,6 +584,8 @@ class BattleJob:
     result_path: Path
     dev_root: Path
     player_exe: Path
+    revision: int | None
+    draft_hash: str
     status: str = "queued"
     gate: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now_iso)
@@ -593,6 +612,8 @@ class BattleJob:
             "kind": self.kind,
             "subjectId": self.subject_id,
             "draftName": self.draft_name,
+            "revision": self.revision,
+            "draftHash": self.draft_hash,
             "status": self.status,
             "stageLabel": stage_labels.get(self.status, self.status),
             "gate": copy.deepcopy(self.gate),
@@ -755,13 +776,15 @@ class DevRunService:
 
     def validate(self, kind: str, subject_id: str, *, all_tables: bool = False,
                  tables: list[str] | None = None, no_l2: bool = False, no_l3: bool = False,
-                 force: bool = False) -> dict[str, Any]:
+                 force: bool = False, revision: int | None = None,
+                 draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
         canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
         draft_name = _safe_draft_name(kind, canonical_id)
         with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
+            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root,
+                                       revision=revision, draft_hash=draft_hash)
             clean_tables = sorted({str(t).strip() for t in (tables or []) if str(t).strip()})
             cache_key = _canonical_json({
                 "op": "validate",
@@ -835,7 +858,8 @@ class DevRunService:
 
     def simulate(self, kind: str, subject_id: str, *, spec: dict[str, Any], seeds: int = 3,
                  seed_list: list[str] | None = None, baseline_dir: str = "default",
-                 request_id: str | None = None) -> dict[str, Any]:
+                 request_id: str | None = None, revision: int | None = None,
+                 draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
         try:
@@ -852,7 +876,8 @@ class DevRunService:
         draft_name = _safe_draft_name(kind, canonical_id)
 
         with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
+            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root,
+                                       revision=revision, draft_hash=draft_hash)
             params_hash = hashlib.sha256(_canonical_json({
                 "spec": clean_spec,
                 "seeds": seed_count,
@@ -939,6 +964,8 @@ class DevRunService:
         summary = payload.get("summary") or {}
         entry = {
             "draftName": draft_name,
+            "revision": payload.get("revision"),
+            "draftHash": payload.get("draftHash"),
             "questCategory": payload.get("questCategory", spec.get("quest_category")),
             "questId": payload.get("questId", spec.get("quest_id")),
             "clearRate": summary.get("clearRate"),
@@ -951,15 +978,16 @@ class DevRunService:
 
     def last_simulate(self, kind: str, subject_id: str) -> dict[str, Any] | None:
         try:
-            canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
+            canonical_id, _, changeset = _resolve_subject(self.app, kind, subject_id)
             draft_name = _safe_draft_name(kind, canonical_id)
         except DraftError:
             return None
         with self._lock:
             hit = self._last_simulate.get(draft_name)
-            return copy.deepcopy(hit) if hit else None
+            return copy.deepcopy(hit) if hit and hit["revision"] == (changeset or {}).get("revision") else None
 
-    def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any]) -> dict[str, Any]:
+    def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any],
+                     revision: int | None = None, draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         player_exe = self._require_player(cfg)
         clean_spec = self._validate_spec(spec)
@@ -967,11 +995,13 @@ class DevRunService:
         draft_name = _safe_draft_name(kind, canonical_id)
 
         with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
-
+            draft = compile_dev_draft(self.app, kind, canonical_id)
+            draft.require_binding(revision, draft_hash)
         job_id = "job-" + secrets.token_hex(6)
         job_dir = (cfg.dev_root / "jobs" / job_id).resolve()
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(parents=True, exist_ok=False)
+        # Queued and running players keep their own input files across edits.
+        mat = _write_dev_data(draft, job_dir / "data")
         spec_path = job_dir / "spec.json"
         result_path = job_dir / "result.json"
         clean_spec["result_path"] = str(result_path)
@@ -988,6 +1018,8 @@ class DevRunService:
             result_path=result_path,
             dev_root=cfg.dev_root.resolve(),
             player_exe=player_exe,
+            revision=mat.revision,
+            draft_hash=mat.draft_hash,
             status="queued",
             gate=gate.inspect(),
         )

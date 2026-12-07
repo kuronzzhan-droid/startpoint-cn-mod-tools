@@ -7,6 +7,17 @@ from .devrun import DevRunConfigError, DevRunService
 from .drafts import DraftError
 
 
+def _binding(body):
+    revision = body.get("revision")
+    if revision is not None and (type(revision) is not int or revision < 0):
+        raise DraftError("revision 必须是非负整数")
+    draft_hash = body.get("draftHash")
+    if draft_hash is not None and (not isinstance(draft_hash, str)
+                                   or not re.fullmatch(r"[0-9a-f]{64}", draft_hash)):
+        raise DraftError("draftHash 必须是 SHA-256")
+    return {"revision": revision, "draft_hash": draft_hash}
+
+
 class DevRunRoutes:
     def __init__(self, app, *, service: DevRunService | None = None):
         self.app = app
@@ -57,6 +68,7 @@ class DevRunRoutes:
             no_l2=bool(body.get("noL2") or body.get("no_l2")),
             no_l3=bool(body.get("noL3") or body.get("no_l3")),
             force=body.get("force") is True,
+            **_binding(body),
         ))
 
     def simulate(self, query, body):
@@ -76,12 +88,13 @@ class DevRunRoutes:
             seed_list=seed_list,
             baseline_dir=baseline_dir,
             request_id=str(request_id) if request_id else None,
+            **_binding(body),
         ))
 
     def battle(self, query, body):
         kind, subject_id = self._subject(body)
         spec = body.get("spec")
-        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec))
+        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec, **_binding(body)))
 
     def export(self, query, body):
         from .devrun_export import export_draft
@@ -91,7 +104,7 @@ class DevRunRoutes:
             raise DraftError("revision 必须是非负整数")
         try:
             return self._run(lambda: export_draft(
-                self.app, self.service.config(), kind, subject_id, revision=revision))
+                self.app, self.service.config(), kind, subject_id, **_binding(body)))
         except (ValueError, OSError) as exc:
             raise DraftError(str(exc)) from exc
 
