@@ -9,6 +9,8 @@ from .ids import canonical
 def _current(store, cid, expected_revision):
     if type(expected_revision) is not int or expected_revision < 1:
         raise DraftError("正式角色草稿需要有效的预期修订号")
+    if not store.directory(cid).resolve().is_relative_to(store.root.resolve()):
+        raise DraftError("正式角色草稿路径越界")
     current = store.load(cid)
     if not current or "characterCreate" not in current:
         raise DraftError(f"正式角色草稿不存在：{cid}")
@@ -18,7 +20,7 @@ def _current(store, cid, expected_revision):
     return current
 
 
-def _plan(ops, request, expected_revision, server_dir):
+def _plan(ops, request, expected_revision, server_dir, prepare=None):
     validate(request, "characterCreateRequest")
     cid, code = request["characterId"], request["code"]
     canonical("mana_node", cid)  # Also bounds the derived native node IDs.
@@ -42,6 +44,8 @@ def _plan(ops, request, expected_revision, server_dir):
         draft["revision"] += 1
         draft["updatedAt"] = now()
 
+    if prepare is not None:
+        prepare(draft)
     claims = character_claims(draft)
     reasons = character_collisions(source, store, claims, server_dir=server_dir,
                                    exclude=directory if current is not None else None)
@@ -58,10 +62,10 @@ def preview(ops, request, *, expected_revision=None, server_dir=None):
     return _plan(ops, request, expected_revision, server_dir)[1]
 
 
-def save(ops, request, *, expected_revision=None, server_dir=None):
+def save(ops, request, *, expected_revision=None, server_dir=None, prepare=None):
     """Reserve the identity and mark the checked revision saved in a single write."""
     with ops.store.transaction():
-        draft, result = _plan(ops, request, expected_revision, server_dir)
+        draft, result = _plan(ops, request, expected_revision, server_dir, prepare)
         if not result["available"]:
             raise DraftError("；".join(result["reasons"]))
         return ops.store._save_checked(draft["characterId"], draft)

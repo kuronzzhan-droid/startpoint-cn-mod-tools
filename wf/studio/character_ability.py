@@ -124,7 +124,15 @@ def _replay(source, candidate, draft, requests, *, server_dir, rank_text, extra=
             validate_formal_rows(table, key, rows, precedents)
         names, references = private_references(bound, authored, shared)
         if text:
-            apply_character_text(state, cid, text, references=references, private_names=names, owned=owned)
+            try:
+                apply_character_text(state, cid, text, references=references, private_names=names, owned=owned)
+            except ValueError as exc:
+                field, sep, detail = str(exc).partition(": ")
+                if field.startswith("character_text.") and field.removeprefix("character_text.").isdigit():
+                    raise DraftError(f"character_text/{cid}/c{field.rsplit('.', 1)[1]}{sep}{detail}") from exc
+                if field.startswith("action_skill.") and field.count(".") == 2:
+                    raise DraftError(f"action_skill/{draft['code']}/{field.split('.', 1)[1].replace('.', '/')}{sep}{detail}") from exc
+                raise
         validate_invokes(state, bound, authored, owned=owned, shared=shared, baseline_strings=baseline_strings)
         reserved = names | owned
         if index + 1 == len(requests) and saved["params"].get("reservations", {}) != {
@@ -159,12 +167,13 @@ def compile_character_abilities(source, candidate, store, draft, *, server_dir, 
 class CharacterAbilityEditor:
     """C12A adapter. candidate_source(draft) builds the pre-C06 view for that draft."""
 
-    def __init__(self, source, store, candidate_source, *, server_dir, rank_text=False):
+    def __init__(self, source, store, candidate_source, *, server_dir, rank_text=False, composed=False):
         self.source = source
         self.store = store
         self.candidate_source = candidate_source
         self.server_dir = server_dir
         self.rank_text = rank_text
+        self.composed = composed
 
     def _edit(self, cid, draft, request=None):
         state, reserved = _replay(self.source, self.candidate_source(draft), draft, _requests(draft),
@@ -197,10 +206,16 @@ class CharacterAbilityEditor:
     def _prepare(self, cid, request, revision):
         draft = character_create._current(self.store, cid, revision)
         state, reserved = self._edit(cid, draft, request)
+        hashes = _fingerprints(state)
+        if self.composed:
+            # The owning stages may change other columns on these rows. The
+            # ability/text operations themselves assert every old value they edit.
+            hashes = {key: digest for key, digest in hashes.items()
+                      if key not in {CHARACTER, CHARACTER_TEXT, ACTION_SKILL}}
         change = {"id": new_change_id(), "kind": "ability_edit", "title": "词条、队长技与字符串",
                   "createdAt": now(), "target": {"character": cid},
                   "params": {"requests": [*_requests(draft), deepcopy(request)],
-                             "inputSha256": _fingerprints(state), "rankText": self.rank_text,
+                             "inputSha256": hashes, "rankText": self.rank_text,
                              "reservations": {"string_id": reserved}},
                   "files": [], "pending": [], "checks": []}
         draft["changes"] = [c for c in draft["changes"] if c["kind"] != "ability_edit"] + [change]

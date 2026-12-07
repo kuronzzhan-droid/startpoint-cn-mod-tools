@@ -14,6 +14,7 @@
     "reservations": {"$ref": "#/$defs/reservations"},
     "scratch": {"$ref": "#/$defs/scratchMeta"},
     "characterCreate": {"$ref": "#/$defs/characterPrivateClaims"},
+    "characterAuthoring": {"$ref": "#/$defs/characterAuthoring"},
     "baseView": {"type": "string", "pattern": "^1\\.4\\.[0-9]+$", "description": "草稿基于的视图资源版本"},
     "createdAt": {"$ref": "#/$defs/timestamp"},
     "updatedAt": {"$ref": "#/$defs/timestamp"},
@@ -24,6 +25,7 @@
                       "description": "最近一次「保存」通过时的 revision；等于 revision 才算已保存"},
     "changes": {"type": "array", "items": {"$ref": "#/$defs/change"}}
   },
+  "dependentRequired": {"characterAuthoring": ["characterCreate"]},
   "allOf": [{
     "if": {"required": ["subjectKind"], "properties": {"subjectKind": {"const": "boss"}}},
     "then": {"properties": {"characterId": {"$ref": "#/$defs/bossId"}}},
@@ -57,6 +59,25 @@
         "stringIds": {"$ref": "#/$defs/characterStringIds"},
         "assetPaths": {"$ref": "#/$defs/characterAssetPaths"}
       }
+    },
+    "characterAuthoring": {
+      "type": "object", "additionalProperties": false, "required": ["input", "baseInputs"],
+      "properties": {
+        "input": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "base": {"type": "object"}, "skill": {"type": "object"}, "mana": {"type": "object"},
+            "awakening": {"type": "object"}, "text": {"type": "object"}, "portraits": {"type": "object"},
+            "rankText": {"type": "boolean"}
+          }
+        },
+        "baseInputs": {"$ref": "#/$defs/characterInputHashes"},
+        "skillInputs": {"$ref": "#/$defs/characterInputHashes"},
+        "skillAssets": {"$ref": "#/$defs/characterAssetPaths"}
+      }
+    },
+    "characterInputHashes": {
+      "type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]}
     },
     "characterCreateRequest": {
       "type": "object", "additionalProperties": false, "required": ["characterId", "code"],

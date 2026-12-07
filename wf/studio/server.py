@@ -269,9 +269,14 @@ class StudioApp:
         return json_response({"version": self.source.version, "count": len(items), "characters": items})
 
     def character(self, query, cid: str) -> Response:
+        draft = self.ops.store.load(cid)
+        if draft and "characterAuthoring" in draft:
+            from .character_authoring import character_detail as formal_detail
+
+            return self.character_clones._authoring_response(lambda: formal_detail(
+                self.source, self.ops.store, draft, server_dir=self.server_dir))
         source, _, _ = self.character_context(cid)
         base_source = source
-        draft = self.ops.store.load(cid)
         if draft and any(c["kind"] in {"ability_edit", "skill_template"} for c in draft["changes"]):
             state, _, _, _ = self.abilities.editor()._base(cid)
             source = StudioSource(state.clone())
@@ -411,6 +416,11 @@ class StudioApp:
         return json_response(self.ops.revert(cid, change))
 
     def save(self, query, body, cid: str) -> Response:
+        draft = self.ops.store.load(cid)
+        if draft and "characterAuthoring" in draft:
+            if set(body) != {"expectedRevision"}:
+                raise DraftError("Formal character save requires expectedRevision")
+            return self.character_clones.create(query, {**body, "characterId": cid, "code": draft["code"]})
         return json_response(self.ops.save(cid))
 
     def patches(self, query) -> Response:
