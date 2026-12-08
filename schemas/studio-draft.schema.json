@@ -63,18 +63,21 @@
     "characterAuthoring": {
       "type": "object", "additionalProperties": false, "required": ["input", "baseInputs"],
       "properties": {
-        "input": {
+        "input": {"$ref": "#/$defs/characterAuthoringInput"},
+        "progress": {"$ref": "#/$defs/characterAuthoringInput"},
+        "progressError": {"type": "string"},
+        "baseInputs": {"$ref": "#/$defs/characterInputHashes"},
+        "skillInputs": {"$ref": "#/$defs/characterInputHashes"},
+        "skillAssets": {"$ref": "#/$defs/characterAssetPaths"}
+      }
+    },
+    "characterAuthoringInput": {
           "type": "object", "additionalProperties": false,
           "properties": {
             "base": {"type": "object"}, "skill": {"type": "object"}, "mana": {"type": "object"},
             "awakening": {"type": "object"}, "text": {"type": "object"}, "portraits": {"type": "object"},
             "rankText": {"type": "boolean"}
           }
-        },
-        "baseInputs": {"$ref": "#/$defs/characterInputHashes"},
-        "skillInputs": {"$ref": "#/$defs/characterInputHashes"},
-        "skillAssets": {"$ref": "#/$defs/characterAssetPaths"}
-      }
     },
     "characterInputHashes": {
       "type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]}

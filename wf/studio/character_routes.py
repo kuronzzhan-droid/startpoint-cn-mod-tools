@@ -113,19 +113,61 @@ class CharacterRoutes:
         request = dict(body)
         revision = request.pop("expectedRevision", None)
         inputs = request.pop("inputs", None)
+        allow_incomplete = request.pop("allowIncomplete", False)
+        if type(allow_incomplete) is not bool:
+            raise DraftError("allowIncomplete must be a boolean")
         preview = query.get("preview") == ["true"]
 
         def run():
             store = self.app.ops.store
             if preview:
-                if inputs is not None:
+                if inputs is not None or allow_incomplete:
                     raise DraftError("Identity preview accepts identity fields only. Use replay for candidate validation.")
                 with open_character_base(self.app.source) as base:
                     return character_create.preview(SimpleNamespace(source=base.source, store=store),
                         request, expected_revision=revision, server_dir=self.server_dir)
             draft = save_character(self.app.source, store, request, inputs=inputs,
-                                   revision=revision, server_dir=self.server_dir)
+                                   revision=revision, server_dir=self.server_dir, allow_incomplete=allow_incomplete)
             return {"characterId": draft["characterId"], "changeset": draft, "status": status(draft)}
+
+        return self._authoring_response(run)
+
+    def structure_templates(self, query):
+        from wf_wiki_catalog import GENDERS, RACES, ROLES, TYPES
+        from .character_authoring_base import open_character_base
+        from .characters import list_characters
+
+        def run():
+            with open_character_base(self.app.source) as base:
+                choices = list_characters(base.source, with_origin=False)
+                effective = base.source.table("character")
+                templates = []
+                for entry in choices:
+                    native = effective.get(entry["id"])
+                    if (native and len(row := native[0]) == 37 and row[2] in {"1", "2", "3", "4", "5"}
+                            and row[3] in {"0", "1", "2", "3", "4", "5"}):
+                        templates.append({"id": entry["id"], "name": entry["name"], "code": row[0],
+                                          "rarity": int(row[2]), "element": int(row[3])})
+                return {"templates": templates, "genders": GENDERS, "races": RACES,
+                        "stances": ROLES, "types": TYPES}
+
+        return self._authoring_response(run)
+
+    def growth_preview(self, query, body):
+        from .character_authoring import _base_values, _fields
+        from .character_authoring_base import open_character_base
+        from .clone_tables import T
+        from .drafts import validate
+        from wf_mod_tool import decode_status_row
+
+        def run():
+            _fields(body, "growth preview", ("characterId", "code", "base"))
+            identity = {key: body[key] for key in ("characterId", "code")}
+            validate(identity, "characterCreateRequest")
+            with open_character_base(self.app.source) as base:
+                _, changes = _base_values(base, identity, self.server_dir, body["base"])
+                rows = decode_status_row(changes[T.STATUS][body["characterId"]])
+            return {"levels": [[int(level), hp, atk] for level, hp, atk in rows]}
 
         return self._authoring_response(run)
 
@@ -187,6 +229,8 @@ class CharacterRoutes:
         formal = r"^/api/studio/characters/create"
         subject = formal + r"/(?P<cid>\d+)"
         return [("POST", re.compile(formal + "$"), self.create),
+                ("GET", re.compile(formal + "/templates$"), self.structure_templates),
+                ("POST", re.compile(formal + "/growth$"), self.growth_preview),
                 ("GET", re.compile(subject + "$"), self.reopen),
                 ("POST", re.compile(subject + "/replay$"), self.replay),
                 ("POST", re.compile(subject + "/discard$"), self.discard),

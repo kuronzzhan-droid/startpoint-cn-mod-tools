@@ -10,7 +10,7 @@ from .icon_alpha import cached_masks
 from .operations import DraftOps, b64
 from .pixel_precheck import precheck_new_character
 from .pixel_workshop import family_paths
-from .portrait import PortraitService
+from .portrait import PortraitService, decode_png, default_template
 from .scratch import png_standard
 
 
@@ -52,7 +52,8 @@ def upload_portrait(store, cid, form, raw, *, revision):
         trimmed = upload.uploads[metadata.pop("file")]
         digest = sha256(trimmed)
         store.write_file(cid, _portrait_path(form, digest), trimmed)
-        return {**metadata, "sha256": digest, "revision": revision}
+        return {**metadata, "sha256": digest, "revision": revision,
+                "template": default_template(decode_png(trimmed), None)}
 
 
 def import_pixels(source, store, cid, families, *, revision, server_dir, unity_base=None):

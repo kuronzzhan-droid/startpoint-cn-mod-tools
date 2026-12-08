@@ -1,5 +1,6 @@
 """Compile the formal create draft through the C01–C10 native contracts."""
 from contextlib import contextmanager
+from copy import deepcopy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,9 +88,8 @@ def _level_rules(base, cid, rarity, growth, server_dir):
     return rules
 
 
-def _data(base, draft, server_dir):
-    data = _input(draft)
-    request = _fields(data["base"], "base", ("templateId", "identity", "growth"), ("resources",))
+def _base_values(base, draft, server_dir, request):
+    request = _fields(request, "base", ("templateId", "identity", "growth"), ("resources",))
     identity = {**_fields(request["identity"], "base/identity",
                           ("rarity", "element", "races", "type", "gender", "stance"),
                           ("identity_character_id",)),
@@ -112,6 +112,13 @@ def _data(base, draft, server_dir):
     additions = values.build_character_values(donor[0], identity=identity, resources=resources,
                                               references={"action_skill": draft["code"]}, rules=rules, levels=levels,
                                               overrides=growth.get("overrides", ()))
+    return identity, additions
+
+
+def _data(base, draft, server_dir):
+    data = _input(draft)
+    identity, additions = _base_values(base, draft, server_dir, data["base"])
+    template_id = data["base"]["templateId"]
     text = _fields(data["text"], "text", ("name",), ("title",))
     if not isinstance(text["name"], str) or not text["name"].strip() or not isinstance(text.get("title", ""), str):
         raise DraftError("character_text: a name and a string title are required")
@@ -125,6 +132,8 @@ def _data(base, draft, server_dir):
 
 
 def _prefix(base, store, draft, *, server_dir, revision, required=None):
+    if draft.get("characterAuthoring", {}).get("progress") is not None:
+        raise DraftError("角色表单进度已保存，请处理基础、技能或文案问题后重新保存")
     data = _input(draft)
     if missing := set(("base", "skill", "text")) - data.keys():
         raise DraftError("Missing character sections: " + ", ".join(sorted(missing)))
@@ -316,23 +325,29 @@ def compile_character(source, store, draft, *, server_dir, unity_base=None):
     return compiled
 
 
-def save_character(source, store, identity, *, inputs=None, revision=None, server_dir, unity_base=None):
+def save_character(source, store, identity, *, inputs=None, revision=None, server_dir, unity_base=None, allow_incomplete=False):
     """Persist optional wizard sections together with the C01 identity reservation."""
     if inputs is not None:
         _fields(inputs, "inputs", (), SECTIONS)
     with open_character_base(source, unity_base) as base:
         ops = SimpleNamespace(source=base.source, store=store)
 
-        def prepare(draft):
-            previous = draft.get("characterAuthoring", {})
+        def edited_inputs(previous):
             data = {**previous.get("input", {}), **(inputs or {})}
-            data = {key: value for key, value in data.items() if value is not None}
+            return {key: value for key, value in data.items() if value is not None}
+
+        def prepare_candidate(draft):
+            previous = draft.get("characterAuthoring", {})
+            data = edited_inputs(previous)
             if data.get("rankText", False) != previous.get("input", {}).get("rankText", False) and _requests(draft):
                 raise DraftError("rankText: revert the existing ability/text change before changing the rank layer")
             if not data and not previous:
                 draft["characterAuthoring"] = {"input": {}, "baseInputs": {}}
                 return
             draft["characterAuthoring"] = {**previous, "input": data}
+            if allow_incomplete or inputs is not None:
+                draft["characterAuthoring"].pop("progress", None)
+                draft["characterAuthoring"].pop("progressError", None)
             if all(name in data for name in ("base", "skill", "text")):
                 tables, skill = _prefix(base, store, draft, server_dir=server_dir, revision=revision)
                 paths = set(draft["characterCreate"]["assetPaths"]) - set(previous.get("skillAssets", []))
@@ -355,5 +370,23 @@ def save_character(source, store, identity, *, inputs=None, revision=None, serve
             if draft["characterAuthoring"] != previous:
                 draft["revision"] += 1
                 draft["updatedAt"] = now()
+
+        def prepare(draft):
+            if not allow_incomplete:
+                return prepare_candidate(draft)
+            old_claims = deepcopy(draft["characterCreate"])
+            old = deepcopy(draft.get("characterAuthoring", {"input": {}, "baseInputs": {}}))
+            try:
+                prepare_candidate(draft)
+            except DraftError as exc:
+                # Preserve checked inputs and path claims until the edited form compiles.
+                # A revision with pending form values is ineligible for replay and DevRun.
+                progress = edited_inputs(old)
+                pending = {**old, "progress": progress, "progressError": str(exc)}
+                draft["characterCreate"] = old_claims
+                draft["characterAuthoring"] = pending
+                if pending != old:
+                    draft["revision"] += 1
+                    draft["updatedAt"] = now()
 
         return character_create.save(ops, identity, expected_revision=revision, server_dir=server_dir, prepare=prepare)
