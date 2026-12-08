@@ -88,10 +88,52 @@ test("aggregateBreakdown and aggregateByCharacter compute shares and sorted char
   assert.equal(rows[1].deltaPct, 0);
 });
 
-test("bossQuestOption maps practice, boss_battle, and hard_multi to spec categories", () => {
+test("bossQuestOption preserves distinct practice, boss, Advent and shared battle identities", () => {
   assert.deepEqual(devrunApi.bossQuestOption({ id: "1", name: "木桩", kind: "practice" }), {
     quest_category: 15, quest_id: 1, name: "木桩", kind: "practice", selector: undefined,
   });
   assert.equal(devrunApi.bossQuestOption({ id: "2001001", name: "领主", kind: "boss_battle" }).quest_category, 2);
-  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 7);
+  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 26);
+  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "活动", kind: "advent" }).quest_category, 7);
+  for (const id of ["", "42.5", "2e3", "-1", "2147483648", "bad"]) {
+    assert.equal(devrunApi.bossQuestOption({ id, name: "错误", kind: "practice" }).quest_id, 0);
+  }
+});
+
+test("selected baseline labels distinguish absent, invalid, and chosen reference", () => {
+  const quest = { questCategory: 15, questId: 200001 };
+  assert.equal(devrunApi.baselineLabel({ kind: "absent", ...quest }), "基底缺少关卡 15/200001，显示候选指标");
+  assert.equal(devrunApi.baselineLabel({ kind: "invalid", ...quest }), "基底对照失败 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "reference", ...quest }), "参考关 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "same", ...quest }), "基底同关 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "disabled", ...quest }), undefined);
+});
+
+test("draftRequestRevision binds persisted Studio revision keys", () => {
+  assert.equal(devrunApi.draftRequestRevision("42-2026-12-08"), 42);
+  assert.equal(devrunApi.draftRequestRevision("0"), 0);
+  assert.equal(devrunApi.draftRequestRevision("base"), undefined);
+  assert.equal(devrunApi.draftRequestRevision("9007199254740992"), undefined);
+});
+
+test("DevRun POST clients send the same revision and candidate hash", async (t) => {
+  const ref = { kind: "boss", id: "practice:200001", revision: 5, draftHash: "b".repeat(64) };
+  const spec = { quest_category: 15, quest_id: 200001, party: { characters: [{ id: 111003 }] } };
+  const baselineQuest = { quest_category: 7, quest_id: 600001 };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    calls.push([url, JSON.parse(init.body)]);
+    return Promise.resolve(Response.json({ ok: true }));
+  });
+  const api = devrunApi.devrunApi;
+  await api.validate(ref);
+  await api.simulate({ ...ref, spec, seeds: 3, baselineQuest });
+  await api.battle({ ...ref, spec });
+  await api.exportDraft(ref);
+  assert.deepEqual(calls, [
+    ["/api/devrun/validate", ref],
+    ["/api/devrun/simulate", { ...ref, spec, seeds: 3, baselineQuest }],
+    ["/api/devrun/battle", { ...ref, spec }],
+    ["/api/devrun/export", ref],
+  ]);
 });
