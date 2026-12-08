@@ -10,10 +10,12 @@ import re
 import secrets
 from tempfile import TemporaryDirectory
 
+from wf.boss.edit_state import merge_keys
 from wf.deliver.changeset import relative_path, sha256, write_json
 from wf.paths import REPOSITORY
 from wf.view.safety import local_output
 
+from .clone_tables import server_entries
 from .devrun import compile_dev_draft
 from .devrun_base import open_unity_base
 from .devrun_candidate import bind_candidate, require_current_base
@@ -79,13 +81,27 @@ def _client_entries(draft, root):
     return files
 
 
+def _formal_mirror_rows(draft):
+    if draft.trial is None:
+        return {}
+    rows = server_entries(draft.members, draft.subject_id)
+    targets = {target.removeprefix("assets/"): target for target in draft.servers}
+    if missing := rows.keys() - targets.keys():
+        raise DraftError("Formal character export is missing mirrors: " + ", ".join(sorted(missing)))
+    rank = "cdndata/character_text_rank_p5b.json"
+    if rank in targets:
+        rows[rank] = rows["cdndata/character_text.json"]
+    return {targets[name]: row for name, row in rows.items()}
+
+
 def _server_entries(draft, server_dir, root):
     files, diff = [], []
+    formal_rows = _formal_mirror_rows(draft)
     for target, raw in sorted(draft.servers.items()):
         relative_path(target)
         digest = sha256(raw)
         before_sha = draft.server_before[target]
-        if before_sha == digest:
+        if before_sha == digest and target not in formal_rows:
             continue
         prior_file = None
         if server_dir is not None:
@@ -97,7 +113,16 @@ def _server_entries(draft, server_dir, root):
         if (sha256(before) if before is not None else None) != before_sha:
             raise DraftError(f"服务端镜像已变化，请重新导出：{target}")
         before_doc = json.loads(before.decode("utf-8-sig")) if before is not None else {}
-        added, replaced, removed = key_diff(before_doc, json.loads(raw.decode("utf-8-sig")))
+        after_doc = json.loads(raw.decode("utf-8-sig"))
+        added, replaced, removed = key_diff(before_doc, after_doc)
+        if target in formal_rows:
+            cid = draft.subject_id
+            expected = formal_rows[target]
+            if replaced or removed:
+                raise DraftError(f"{target}{(replaced or removed)[0]}: formal mirror changes an old key")
+            if (before is None or added != [f"/{cid}"] or after_doc[cid] != expected[cid]
+                    or raw != merge_keys(before, expected)):
+                raise DraftError(f"{target}/{cid}: formal mirror differs from the client row or preimage bytes")
         source = f"server/{target}"
         _write_file(root, source, raw)
         files.append({"logicalPath": target, "destination": "server", "flags": file_flags(target),

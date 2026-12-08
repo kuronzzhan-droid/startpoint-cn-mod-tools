@@ -109,7 +109,7 @@ counter.write_text(str(count), encoding="utf-8")
 if {delay!r} > 0:
     time.sleep({delay!r})
 argv = sys.argv[1:]
-cmd = argv[0]
+cmd = next(arg for arg in argv if arg in ("validate", "simulate"))
 def opt(flag, default=None):
     return argv[argv.index(flag) + 1] if flag in argv else default
 dev_dir = opt("--dev-data-dir")
@@ -518,7 +518,9 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
     log = tmp_path / "player-args.json"
     _write_fake_player(player, log)
     ws = _write_fake_gate(tmp_path, cap=1, real=1)
-    cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player, unity_gate=ws / "unity_gate.py",
+    store = tmp_path / "store"
+    (store / "production").mkdir(parents=True)
+    cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player, unity_gate=ws / "unity_gate.py", store_dir=store,
                        dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
     app.devrun.service = service = DevRunService(app, config_loader=lambda: cfg, poll_interval=0.05)
     spec = {"quest_id": 1, "party": {"characters": [{"id": int(cid)}]}}
