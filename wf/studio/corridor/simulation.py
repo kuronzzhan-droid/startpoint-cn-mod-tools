@@ -30,10 +30,17 @@ def _hashes(inputs):
     return {key: jsonio.sha256(value) for key, value in sorted(inputs.items())}
 
 
-def _checked_bundle(bundle, target, inputs, label):
+def _checked_bundle(bundle, target, inputs, label, *, projected=None):
     expected = target.pin
+    manifest = expected["data_files"].get("content_manifest")
+    generated = {}
+    version = expected["content_version"]
+    if projected and manifest in projected:
+        active = bundle.identity.get("flags", {}).get("ROGUE_CORRIDOR_CONTENT_ACTIVE", "").removeprefix("/wf/")
+        generated = {key: projected[key] for key in (manifest, active) if key in projected}
+        version = jsonio.parse(generated[manifest])["content_version"]
     if bundle.lane != "solo" or bundle.identity.get("profile") != expected["profile"] or (
-        bundle.identity.get("content_version") != expected["content_version"]
+        bundle.identity.get("content_version") != version
     ):
         raise InputError("SIMULATION_BUNDLE_IDENTITY", f"/{label}/identity")
     if label == "baseline" and bundle.rules_id != expected["rules_id"]:
@@ -42,7 +49,7 @@ def _checked_bundle(bundle, target, inputs, label):
     for name, flag in expected["consumers"]["solo_vm"].get("flags", {}).items():
         if isinstance(flag, str) and bundle.identity.get("flags", {}).get(name) != flag:
             raise InputError("SIMULATION_BUNDLE_IDENTITY", f"/{label}/identity/flags/{name}")
-    hashes = _hashes(inputs)
+    hashes = _hashes(inputs | generated)
     actual = vfs_member_hashes(bundle, hashes)
     for key, digest in hashes.items():
         if actual.get(key) != digest:
@@ -119,13 +126,14 @@ def _summary(runs, mode):
 
 class Simulation:
     def __init__(self, target, bundle_for_inputs, *, baseline_for_inputs=None, unity_for_inputs=None,
-                 battle_evidence=None, runner=node.run):
+                 battle_evidence=None, runner=node.run, draft_projection=None):
         self.target = target
         self.bundle_for_inputs = bundle_for_inputs
         self.baseline_for_inputs = baseline_for_inputs or bundle_for_inputs
         self.unity_for_inputs = unity_for_inputs
         self.battle_evidence = battle_evidence
         self.runner = runner
+        self.draft_projection = draft_projection
         self._cache = OrderedDict()
         self._lock = threading.Lock()
 
@@ -141,10 +149,16 @@ class Simulation:
         common = {"lane": "solo", "revision": request["revision"], "rule_target": target.pin}
         baseline = self.baseline_for_inputs(**common, inputs=base_inputs)
         process.check()
-        draft = self.bundle_for_inputs(**common, inputs=draft_inputs)
+        if self.draft_projection:
+            draft, projected = self.draft_projection(**common, inputs=draft_inputs)
+        else:
+            draft, projected = self.bundle_for_inputs(**common, inputs=draft_inputs), None
         bundles = {"baseline": _checked_bundle(baseline, target, base_inputs, "baseline"),
-                   "draft": _checked_bundle(draft, target, draft_inputs, "draft")}
-        if baseline.identity != draft.identity:
+                   "draft": _checked_bundle(draft, target, draft_inputs, "draft", projected=projected)}
+        shared = ("profile", "flags") if projected else ("profile", "flags", "content_version")
+        if any(baseline.identity[key] != draft.identity[key] for key in shared) or (
+            self.draft_projection and (baseline.rules_id != draft.rules_id or baseline.source_gzip != draft.source_gzip)
+        ):
             raise InputError("SIMULATION_BUNDLE_IDENTITY", "/draft/identity")
         mode = request["battle_mode"]
         evidence = self.battle_evidence if mode == "real" else None

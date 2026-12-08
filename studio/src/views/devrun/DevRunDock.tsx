@@ -1,4 +1,5 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
+import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import {
   DEFAULT_PRACTICE_QUEST, devrunApi, DevBattlePartySpec, DevRunKind, DevRunPresets,
@@ -24,6 +25,10 @@ export function useIsNarrowDock(): boolean {
     return () => mq.removeEventListener("change", update);
   }, []);
   return narrow;
+}
+
+export function DevRunDockFrame({ inDrawer, children }: { inDrawer?: boolean; children: ComponentChildren }) {
+  return <aside class={"devrun-dock" + (inDrawer ? " in-drawer" : "")} aria-label="试战栏">{children}</aside>;
 }
 
 export function DevRunDock({
@@ -85,7 +90,7 @@ export function DevRunDock({
     : partyMode === "solo" ? "当前角色单人" : "自定义队伍";
 
   return (
-    <aside class={"devrun-dock" + (inDrawer ? " in-drawer" : "")} aria-label="试战栏">
+    <DevRunDockFrame inDrawer={inDrawer}>
       <ValidateCard
         validation={validation}
         status={status}
@@ -120,6 +125,6 @@ export function DevRunDock({
         validate={() => validation.runValidate(false, true)}
         validating={validation.state === "running"}
         hasIssues={issueCount > 0} />
-    </aside>
+    </DevRunDockFrame>
   );
 }

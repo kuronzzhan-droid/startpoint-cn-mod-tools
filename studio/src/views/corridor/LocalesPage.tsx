@@ -22,9 +22,9 @@ function Row({ row }: { row: LocaleRow }) {
   );
 }
 
-export function LocalesPage() {
+export function LocalesPage({ id = "" }: { id?: string }) {
   const { tick, setError } = useCorridor();
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(id);
   const [missing, setMissing] = useState(false);
   const [data, setData] = useState<{ count: number; items: LocaleRow[]; totals: Record<string, number> } | null>(null);
   useEffect(() => {

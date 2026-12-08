@@ -102,10 +102,10 @@ function policyTags(p: Record<string, Json>, bound = false) {
 }
 
 // ---------------------------------------------------------------- characters
-export function CharactersPage() {
+export function CharactersPage({ id = "" }: { id?: string }) {
   const { run, status } = useCorridor();
   const { bound, context } = usePoolTarget();
-  const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
+  const [f, setF] = useState<Filters>({ q: id, element: "", tier: "", status: "", page: 1 });
   const data = usePool("characters", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [reason, setReason] = useState("");
@@ -230,10 +230,10 @@ function CharacterDetail({ id, revision, bound, onClose }: { id: string; revisio
 }
 
 // ---------------------------------------------------------------- weapons
-export function WeaponsPage() {
+export function WeaponsPage({ id = "" }: { id?: string }) {
   const { run } = useCorridor();
   const { bound, context } = usePoolTarget();
-  const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
+  const [f, setF] = useState<Filters>({ q: id, element: "", tier: "", status: "", page: 1 });
   const data = usePool("weapons", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const ids = [...selected];
@@ -277,10 +277,10 @@ export function WeaponsPage() {
 }
 
 // ---------------------------------------------------------------- souls
-export function SoulsPage() {
+export function SoulsPage({ id = "" }: { id?: string }) {
   const { run } = useCorridor();
   const { bound, context } = usePoolTarget();
-  const [f, setF] = useState<Filters>({ q: "", element: "", tier: "", status: "", page: 1 });
+  const [f, setF] = useState<Filters>({ q: id, element: "", tier: "", status: "", page: 1 });
   const data = usePool("souls", f);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const r = (data?.rules ?? {}) as Record<string, number>;

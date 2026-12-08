@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import type { Json } from "../../corridorApi";
+import type { CorridorTicket, Json } from "../../corridorApi";
 import { BattleSource, RunJob, simulateRun } from "../../runSimulationApi";
 import { Notice } from "../common";
 import { RunResults, sourceLabels } from "./RunResults";
@@ -10,7 +10,7 @@ const statuses: Record<RunJob["status"], string> = {
   queued: "等待执行", running: "跑局中", cancelling: "正在取消", cancelled: "已取消", completed: "已完成", failed: "失败",
 };
 
-export function RunPanel() {
+export function RunPanel({ onSelectTicket }: { onSelectTicket: (ticket: CorridorTicket) => void }) {
   const { revision } = useCorridor();
   const [capability, setCapability] = useState<Awaited<ReturnType<typeof simulateRun.status>> | null>(null);
   const [job, setJob] = useState<RunJob | null>(null);
@@ -111,8 +111,12 @@ export function RunPanel() {
           {job && <span role="status">{statuses[job.status]} · revision {job.revision}{job.cached && " · 缓存"}</span>}
         </div>
       </form>
-      {job?.error && <Notice kind="error">{[job.error.code, job.error.path, job.error.message].filter(Boolean).join(" ? ")}</Notice>}
+      {job?.error && <Notice kind="error">{[job.error.code, job.error.path, job.error.message].filter(Boolean).join(" · ")}</Notice>}
     </div>
-    {job?.result && <RunResults report={job.result} />}
+    {job?.result && <RunResults report={job.result} onSelectTicket={job.revision === revision
+      ? (seed, row) => onSelectTicket({
+        jobId: job.id, seed, ticketSha256: row.sha256, nodeId: row.node_id, revision,
+      })
+      : undefined} />}
   </div>;
 }

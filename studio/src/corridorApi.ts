@@ -1,4 +1,5 @@
 // 深渊回廊内容编辑 API（python -m wf.studio → /api/corridor/...）。
+import type { BattleJob, DevRunExport } from "./devrunApi";
 import { get, post } from "./api";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -184,6 +185,21 @@ export interface ShopPreview {
   revision: number; request?: PoolRequest; issue?: PoolIssue; baseline?: ShopRun; draft?: ShopRun;
   first_difference?: { path: string } | null;
 }
+
+export type CorridorBattleJob = Pick<BattleJob, "id" | "status" | "stageLabel" | "error" | "result" | "exception">;
+export type CorridorTicket = { jobId: string; seed: number; ticketSha256: string; revision: number; nodeId: string | number };
+
+export const corridorWorkflow = {
+  validate: (revision: number, signal?: AbortSignal) =>
+    post<Validation>("/api/corridor/devrun/validate", { revision }, { signal, readonly: true }),
+  export: (revision: number, inputDigest: string, signal?: AbortSignal) =>
+    post<DevRunExport>("/api/corridor/devrun/export", { revision, inputDigest }, { signal }),
+  capability: () => get<{ available: boolean; reason?: string }>("/api/corridor/devrun/status"),
+  battle: ({ jobId, seed, ticketSha256, revision }: CorridorTicket) =>
+    post<CorridorBattleJob>("/api/corridor/devrun/battle", { jobId, seed, ticketSha256, revision }),
+  job: (id: string) => get<CorridorBattleJob>(`/api/corridor/devrun/jobs/${encodeURIComponent(id)}`),
+  cancel: (id: string) => post<CorridorBattleJob>(`/api/corridor/devrun/jobs/${encodeURIComponent(id)}/cancel`, {}),
+};
 
 export const corridor = {
   status: () => get<CorridorStatus>("/api/corridor/status"),

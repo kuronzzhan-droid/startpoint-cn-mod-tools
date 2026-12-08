@@ -58,7 +58,9 @@ def test_route_table_dispatch():
     corridor_actions = {rf"^/api/corridor/{suffix}$" for suffix in (
         "import/source", "import/workspace", "commands", "validate", "build", "snapshots", "pool-rules/preview", "shop-rules/preview",
         r"snapshots/(?P<sid>s\d{4}-\d{8}T\d{6})/restore", "trial/apply", "trial/rollback",
-        "trial/restore-original", "trial/stop", "trial/start")}
+        "trial/restore-original", "trial/stop", "trial/start",
+        "simulate-run", r"simulate-run/jobs/(?P<job_id>[a-f0-9]{32})/cancel",
+        "devrun/validate", "devrun/export", "devrun/battle", r"devrun/jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel")}
     # Unity 开发试战、无头校验与本地导出。
     devrun_actions = {rf"^/api/devrun/{suffix}$" for suffix in (
         "validate", "simulate", "battle", "export", "export/open", r"jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel")}
@@ -77,6 +79,7 @@ def test_route_table_dispatch():
                      "/api/studio/weapons", "/api/studio/weapons/clone", "/api/studio/weapons/drafts",
                      "/api/studio/characters/clone", "/api/studio/characters/scratch-example/promote",
                      "/api/studio/views", "/api/studio/views/export-store", "/api/corridor/status", "/api/corridor/pool-rules", "/api/corridor/shop-rules",
+                     "/api/corridor/simulate-run/status", "/api/corridor/devrun/status",
                      "/api/devrun/status", "/api/devrun/presets", "/api/devrun/jobs/job-123"):
         assert any(pattern.match(expected) for _, pattern, _ in app.routes), expected
     assert len(routes) == len(set(routes))  # one handler per method/path

@@ -11,13 +11,17 @@ const FLAGS: Record<ExportFlag, { label: string; hint: string }> = {
   battle: { label: "战斗表", hint: "PC 与安卓需同版同发" },
 };
 
-export function ExportCard({ kind, subjectId, validate, validating, hasIssues }: {
-  kind: DevRunKind;
-  subjectId: string;
+type ExportCardProps = {
   validate: () => Promise<ValidationReport | undefined>;
   validating: boolean;
   hasIssues: boolean;
-}) {
+} & (
+  | { kind: DevRunKind; subjectId: string; exportValidated?: never }
+  | { kind?: never; subjectId?: never;
+      exportValidated: (report: ValidationReport | undefined, signal: AbortSignal) => Promise<DevRunExport> }
+);
+
+export function ExportCard({ kind, subjectId, validate, validating, hasIssues, exportValidated }: ExportCardProps) {
   const [result, setResult] = useState<DevRunExport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -33,7 +37,9 @@ export function ExportCard({ kind, subjectId, validate, validating, hasIssues }:
     try {
       const report = await validate();
       if (controller.signal.aborted) return;
-      const exported = await devrunApi.exportDraft({ kind, id: subjectId, revision: report?.revision }, controller.signal);
+      const exported = exportValidated
+        ? await exportValidated(report, controller.signal)
+        : await devrunApi.exportDraft({ kind, id: subjectId, revision: report?.revision }, controller.signal);
       setResult(exported);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
@@ -62,6 +68,12 @@ export function ExportCard({ kind, subjectId, validate, validating, hasIssues }:
         {hasIssues ? <span class="devrun-warn-inline">有校验问题</span> : null}
       </div>
       {result ? <>
+        {result.status === "blocked" && <div class="devrun-player-disabled" role="status">
+          诊断导出 · 发布输入资格已阻断
+          <ul>{result.blockers?.map((issue, i) => <li key={i}>
+            {issue.code} · <code>{issue.pointer}</code>{issue.message && ` · ${issue.message}`}
+          </li>)}</ul>
+        </div>}
         <table class="devrun-export-table" aria-label="导出文件">
           <thead><tr><th scope="col">逻辑路径</th><th scope="col">去向</th></tr></thead>
           <tbody>

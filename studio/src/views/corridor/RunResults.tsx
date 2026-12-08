@@ -1,5 +1,5 @@
 import { useState } from "preact/hooks";
-import { BattleSource, RunReport, RunSide } from "../../runSimulationApi";
+import { BattleSource, RunReport, RunSide, SeedRun } from "../../runSimulationApi";
 import { Notice } from "../common";
 import { Tag } from "./widgets";
 
@@ -17,7 +17,10 @@ const validation: Record<string, string> = {
 };
 const rate = (value: number | null) => value === null ? "?" : `${(value * 100).toFixed(1)}%`;
 
-export function RunResults({ report }: { report: RunReport }) {
+export function RunResults({ report, onSelectTicket }: {
+  report: RunReport;
+  onSelectTicket?: (seed: number, row: SeedRun["battles"][number]) => void;
+}) {
   const [seed, setSeed] = useState<number | null>(null);
   const pair = report.pairs.find(item => item.seed === seed) ?? report.pairs[0];
   return <div class="cor-card">
@@ -61,6 +64,8 @@ export function RunResults({ report }: { report: RunReport }) {
             <ul>{run.rejections.map(row => <li key={row.step}>{row.step} · {row.op} · {row.error}</li>)}</ul>
             <ul>{run.battles.map(row => <li key={row.sha256}>{row.node_id} · {row.source ? sourceLabels[row.source] : stops.battle_adapter_required} ·
               <code title={row.sha256}>{row.sha256.slice(0, 12)}</code>
+              {side === "draft" && onSelectTicket && <button type="button"
+                onClick={() => onSelectTicket(pair.seed, row)}>选此节点试战</button>}
               {row.statistics && <span> · {row.statistics.clear ? "胜利" : "失败"}
                 {row.statistics.elapsed_ms !== undefined && ` / ${row.statistics.elapsed_ms} ms`}
                 {row.statistics.logical_damage !== undefined && ` / 伤害 ${row.statistics.logical_damage}`}</span>}

@@ -49,13 +49,16 @@ function ThemePool({ theme }: { theme: EncounterTheme }) {
   );
 }
 
-export function EncountersPage() {
+export function EncountersPage({ id }: { id?: string }) {
   const { run, tick, setError } = useCorridor();
   const [data, setData] = useState<EncounterPage | null>(null);
   const [bossRounds, setBossRounds] = useState("");
   useEffect(() => {
     corridor.encounters().then((d) => { setData(d); setBossRounds((d.boss_rounds ?? []).join(",")); }, (e: Error) => setError(e.message));
   }, [tick]);
+  useEffect(() => {
+    if (data && id) document.getElementById("cor-encounter-" + id)?.scrollIntoView({ block: "nearest" });
+  }, [data, id]);
   if (!data) return <div class="loading">读取遭遇…</div>;
   const byQuest = Object.fromEntries(data.host.map((e) => [e.quest_id, e]));
   const label = (q: string | null) => (q ? `${byQuest[q]?.label ?? ""}（${q.slice(-3)}）` : "—");
@@ -82,7 +85,7 @@ export function EncountersPage() {
       {data.problems.length ? <Notice kind="error">{data.problems.map((p, i) => <div key={i}>{p.message}</div>)}</Notice> : null}
       <div class="cor-grid">
         {data.acts.map((a, i) => (
-          <div key={a.act} class="cor-card">
+          <div id={`cor-encounter-act-${a.act}`} key={a.act} class="cor-card">
             <h3>第 {a.act} 幕 <Tag kind={a.size >= 4 ? "ok" : "bad"}>{a.size} 个遭遇</Tag></h3>
             <div class="cor-toolbar small">
               排名段 <Num value={a.ranks[0]} min={1} max={28} onChange={(v) => run([{ op: "rules.set", path: `/map/acts/${i}/encounter_ranks`, value: [Math.round(v), a.ranks[1]] }], `第${a.act}幕排名段`)} />
@@ -130,7 +133,7 @@ export function EncountersPage() {
               const dmg = Object.entries(e.element_damage).filter(([, r]) => r !== 1);
               const bossOf = data.acts.filter((a) => a.boss === e.quest_id).map((a) => a.act);
               return (
-                <tr key={e.quest_id} class={e.excluded ? "dim" : ""}>
+                <tr id={`cor-encounter-${e.quest_id}`} key={e.quest_id} class={e.excluded ? "dim" : ""}>
                   <td>{e.rank ?? "—"}</td><td>{e.round}</td><td class="mono small">{e.quest_id}</td>
                   <td title={e.mechanic_text}>{e.label}{bossOf.length ? <Tag kind="info">第{bossOf.join("/")}幕首领</Tag> : null}</td>
                   <td>{e.kind_hint}</td><td>{Math.round(e.threat * 100) / 100}</td>

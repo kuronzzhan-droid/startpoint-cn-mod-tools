@@ -23,12 +23,16 @@ export function EventsPage({ id }: { id?: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [template, setTemplate] = useState("gold_or_leave");
   useEffect(() => { corridor.events().then(setData, (e: Error) => setError(e.message)); }, [tick]);
+  const storyId = id?.startsWith("story:") ? id.slice("story:".length) : undefined;
   const current = data?.events.find((e) => e.event.event_id === id) ?? null;
   useEffect(() => { setDraft(current ? draftOf(current) : null); }, [current ? JSON.stringify(current) : "", id]);
   if (!data || !registry) return <div class="loading">读取事件…</div>;
-  if (showStories && data.stories.length) return <>
-    <div class="cor-toolbar"><button onClick={() => setShowStories(false)}>旧版事件</button></div>
-    <EventStoryEditor data={data} />
+  if ((showStories || storyId) && data.stories.length) return <>
+    <div class="cor-toolbar"><button onClick={() => {
+      setShowStories(false);
+      location.hash = "#/corridor/events";
+    }}>旧版事件</button></div>
+    <EventStoryEditor key={storyId} data={data} initialId={storyId} />
   </>;
   const go = (eid: string) => { location.hash = `#/corridor/events/${encodeURIComponent(eid)}`; };
   const eid = current ? String(current.event.event_id) : "";

@@ -190,10 +190,15 @@ def preview(workspace, source, request, engines):
             "shop_trace": True, "steps": [{"op": op, "body": request}]}
 
     def bundle_for_inputs(**kwargs):
-        bundle = engines.bundle_for_inputs(lane=lane, **kwargs)
+        if engines.project_bundle:
+            bundle, generated = engines.project_bundle(lane=lane, **kwargs)
+        else:
+            bundle, generated = engines.bundle_for_inputs(lane=lane, **kwargs), {}
         if bundle.lane != lane:
             raise InputError("INVALID_LANE", "/bundle/lane", expected=lane, actual=bundle.lane)
-        expected_version = locked.pin["content_version"]
+        manifest = paths.get("content_manifest")
+        expected_version = (jsonio.parse(generated[manifest])["content_version"]
+                            if manifest in generated else locked.pin["content_version"])
         if bundle.identity.get("content_version") != expected_version:
             raise InputError("DRAFT_BUNDLE_MISMATCH", "/identity/content_version",
                              expected=expected_version, actual=bundle.identity.get("content_version"))

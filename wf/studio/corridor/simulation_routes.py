@@ -1,4 +1,5 @@
 """C13 registration surface for the offline Corridor run jobs."""
+from copy import deepcopy
 from dataclasses import dataclass, field
 import re
 import threading
@@ -91,6 +92,16 @@ class SimulationRoutes:
         with self._lock:
             item = self.jobs.get(job_id)
             return json_response(item.snapshot()) if item else error(404, "未找到跑局任务")
+
+    def draft_ticket(self, job_id, revision, seed, sha256):
+        with self._lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.revision != revision or job.status != "completed" or not job.result:
+                return None
+            for pair in job.result["pairs"]:
+                if pair["seed"] == seed:
+                    return next((deepcopy(ticket) for ticket in pair["draft"]["battles"] if ticket["sha256"] == sha256), None)
+        return None
 
     def cancel(self, query, body, job_id):
         from ..server import error, json_response

@@ -470,11 +470,12 @@ function token(): string {
 }
 
 /** Reads use POST for large query bodies; mutations invalidate in-flight read sharing by default. */
-export async function post<T>(url: string, body: unknown, options: { readonly?: boolean } = {}): Promise<T> {
+export async function post<T>(url: string, body: unknown, options: { readonly?: boolean; signal?: AbortSignal } = {}): Promise<T> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-WF-Studio-Token": token() },
     body: JSON.stringify(body),
+    signal: options.signal,
   });
   const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);

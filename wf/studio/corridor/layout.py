@@ -67,6 +67,7 @@ class CorridorConfig:
     data_dir: Path
     proto_server: Path
     store: Path
+    unity_lock: Path | None = None
 
     def source_path(self, spec: RuntimeFile) -> Path:
         return (self.proto_server if spec.origin == "proto" else self.data_dir) / spec.source
@@ -106,4 +107,4 @@ def load_config(default_store: Path) -> CorridorConfig | None:
         return (value if value.is_absolute() else root_path() / value).resolve()
 
     store = resolve("store", required=False) or default_store
-    return CorridorConfig(resolve("data_dir"), resolve("proto_server"), store)
+    return CorridorConfig(resolve("data_dir"), resolve("proto_server"), store, resolve("unity_lock", required=False))

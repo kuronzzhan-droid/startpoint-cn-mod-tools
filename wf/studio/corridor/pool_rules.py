@@ -26,6 +26,7 @@ class PreviewEngines:
     bundle_for_inputs: object
     case_for_request: object = None
     node_runner: object = node.run
+    project_bundle: object = None
 
 
 def require_mod(target):

@@ -40,7 +40,7 @@ def forbidden_roots() -> list:
 
 class CorridorService:
     def __init__(self, app, config=None, trial_runner=None, *, rule_target: RuleTarget | None = None,
-                 pool_engines: pool_rules.PreviewEngines | None = None):
+                 pool_engines: pool_rules.PreviewEngines | None = None, workflow_inputs=None):
         self.app = app
         self._config = config
         self._config_error = None
@@ -54,9 +54,24 @@ class CorridorService:
                 self._config = load_config(app.ops.store.root / "rogue-corridor")
             except (ValueError, OSError) as exc:
                 self._config_error = str(exc)
+        self.workflow_inputs = workflow_inputs
+        if self._config and self._config.unity_lock and workflow_inputs is None:
+            from .workflow_inputs import load_workflow
+            try:
+                self.workflow_inputs = load_workflow(self._config.unity_lock)
+            except (ValueError, OSError, LookupError, AttributeError, TypeError) as exc:
+                self._config_error = f"回廊审定输入配置无效：{exc}"
+                self._config = None
+        if self.workflow_inputs:
+            self._rule_target = self.workflow_inputs.target
+            self._pool_engines = self.workflow_inputs.preview
         self._store = CorridorStore(self._config.store) if self._config else None
 
     # -- context ------------------------------------------------------------
+    @property
+    def rule_target(self):
+        return self._rule_target
+
     @property
     def cfg(self):
         if self._config is None:
@@ -416,12 +431,19 @@ class CorridorService:
         ws = self.workspace()
         data = ws["data"]
         view = enc.acts_view(data["rules"], data["encounter_pool"])
-        if data.get("sr005") is not None:
+        sr005, pointer = data.get("sr005"), "/data/sr005"
+        if "rule_target" in ws.get("source", {}):
+            self._checked_target(ws)
+            effective = data["effective_inputs"]
+            sr005, pointer = None, "/data/effective_inputs/sr005"
+            if {"themes", "sr005"} <= effective.keys():
+                sr005 = {"themes": effective["themes"], "catalog": effective["sr005"]}
+        if sr005 is not None:
             try:
-                view["theme_matrix"] = enc.theme_encounters(data["sr005"])
+                view["theme_matrix"] = enc.theme_encounters(sr005)
             except (ValueError, KeyError, TypeError, AttributeError):
                 view["theme_matrix"] = {
-                    "themes": [], "issues": [{"code": "INVALID_SR005_INPUT", "pointer": "/data/sr005"}],
+                    "themes": [], "issues": [{"code": "INVALID_SR005_INPUT", "pointer": pointer}],
                 }
         rank = {q: i + 1 for i, q in enumerate(view["ranked"])}
         acts_of = {}
@@ -755,8 +777,10 @@ def _pool_source_issue(exc):
 class CorridorRoutes:
     """Adapter to the studio route table: JSON responses and HTTP status mapping."""
 
-    def __init__(self, app, service: CorridorService | None = None):
+    def __init__(self, app, service: CorridorService | None = None, *, battle=None):
+        from .workflow_routes import WorkflowRoutes
         self.service = service or CorridorService(app)
+        self.workflow = WorkflowRoutes(self.service, battle=battle)
 
     def routes(self):
         from ..server import Response, error, json_response
@@ -773,4 +797,5 @@ class CorridorRoutes:
                     return error(500, f"{type(exc).__name__}: {exc}")
                 return result if isinstance(result, Response) else json_response(result)
             return call
-        return [(verb, pattern, wrap(handler)) for verb, pattern, handler in self.service.routes()]
+        return [(verb, pattern, wrap(handler))
+                for verb, pattern, handler in self.service.routes() + self.workflow.routes()]

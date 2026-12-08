@@ -205,10 +205,13 @@ function Form({ entry, data, creating, done }: { entry: StoryEntry; data: StoryD
   </div>;
 }
 
-export function EventStoryEditor({ data }: { data: StoryData }) {
-  const [selected, select] = useState("");
-  const [creating, setCreating] = useState(false);
+export function EventStoryEditor({ data, initialId }: { data: StoryData; initialId?: string }) {
   const keyOf = (entry: StoryEntry) => `${entry.role}/${entry.event.event_id}`;
+  const [selected, select] = useState(() => {
+    const located = data.stories.find(item => item.event.event_id === initialId || keyOf(item) === initialId);
+    return located ? keyOf(located) : "";
+  });
+  const [creating, setCreating] = useState(false);
   const entry = data.stories.find((item) => keyOf(item) === selected) ?? data.stories[0];
   if (!entry) return null;
   return <>
