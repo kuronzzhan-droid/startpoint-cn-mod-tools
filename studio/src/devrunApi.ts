@@ -1,7 +1,7 @@
 // Typed API wrappers and pure formatting/aggregation helpers for Unity DevRun.
 import { get } from "./requests";
 
-export type DevRunKind = "character" | "boss";
+export type DevRunKind = "character" | "boss" | "corridor";
 
 export interface DevRunStatus {
   wfcheck: {
@@ -71,6 +71,7 @@ export type DevBattleSettings = Required<Pick<DevBattleSpec, "auto" | "time_limi
 export interface DevRunCandidateRef {
   revision?: number | null;
   draftHash?: string;
+  baseSnapshotSha256?: string;
 }
 
 interface DevRunSubject extends DevRunCandidateRef {
@@ -78,10 +79,17 @@ interface DevRunSubject extends DevRunCandidateRef {
   id: string;
 }
 
-export type TrialBaseline =
-  | { kind: "absent"; characterId: string }
-  | { kind: "draft"; characterId: string; revision: number; draftHash: string }
-  | { kind: "reference"; characterId: string };
+export type BaselineQuest = Pick<DevBattleSpec, "quest_category" | "quest_id">;
+
+type QuestBaseline = {
+  kind: "same" | "reference" | "explicit" | "absent" | "disabled" | "invalid";
+  questCategory: number | string;
+  questId: number;
+};
+
+export type TrialBaseline = QuestBaseline
+  | { kind: "absent" | "reference" | "invalid"; characterId: string }
+  | { kind: "draft"; characterId: string; revision: number; draftHash: string };
 
 export interface DevRunQuestOption {
   quest_category: number;
@@ -264,6 +272,7 @@ export interface BattleResultPayload {
 }
 
 export interface BattleJob extends DevRunCandidateRef {
+  specSha256?: string;
   id: string;
   kind: DevRunKind;
   subjectId: string;
@@ -283,7 +292,7 @@ export interface BattleJob extends DevRunCandidateRef {
   exitCode: number | null;
 }
 
-export interface LastSimulateEntry {
+export interface LastSimulateEntry extends DevRunCandidateRef {
   draftName: string;
   questCategory: number;
   questId: number;
@@ -343,6 +352,7 @@ export const devrunApi = {
     baselineDir?: string;
     baselineDraftHash?: string;
     baselineCharacterId?: string;
+    baselineQuest?: BaselineQuest;
     requestId?: string;
   }, signal?: AbortSignal) => postDevRun<SimulationReport>("/api/devrun/simulate", body, signal),
   battle: (body: DevRunSubject & { spec: DevBattleSpec }) =>
@@ -372,6 +382,21 @@ export function devBattleSpec(
   };
 }
 
+export const SHARED_BATTLE_NOTICE = "共同决战仅支持校验和导出";
+
+export function baselineLabel(baseline?: TrialBaseline): string | undefined {
+  if (!baseline || !("questId" in baseline)) return undefined;
+  const quest = `${baseline.questCategory}/${baseline.questId}`;
+  switch (baseline.kind) {
+    case "same": return `基底同关 ${quest}`;
+    case "reference": return `参考关 ${quest}`;
+    case "explicit": return `指定基底 ${quest}`;
+    case "absent": return `基底缺少关卡 ${quest}，显示候选指标`;
+    case "invalid": return `基底对照失败 ${quest}`;
+    case "disabled": return undefined;
+  }
+}
+
 export const DEFAULT_PRACTICE_QUEST: DevRunQuestOption = {
   quest_category: 15,
   quest_id: 1,
@@ -381,15 +406,16 @@ export const DEFAULT_PRACTICE_QUEST: DevRunQuestOption = {
 
 export function bossQuestCategory(kind: string): number {
   if (kind === "practice") return 15;
-  if (kind === "hard_multi") return 7;
+  if (kind === "advent" || kind === "advent_event") return 7;
+  if (kind === "hard_multi") return 26;
   return 2; // boss_battle
 }
 
 export function bossQuestOption(item: { id: string; name: string; kind: string; selector?: string }): DevRunQuestOption {
-  const num = Number(item.id);
+  const num = /^[0-9]+$/.test(item.id) ? Number(item.id) : 0;
   return {
     quest_category: bossQuestCategory(item.kind),
-    quest_id: Number.isFinite(num) && num > 0 ? num : 1,
+    quest_id: Number.isSafeInteger(num) && num > 0 && num <= 2147483647 ? num : 0,
     name: item.name || item.id,
     kind: item.kind,
     selector: item.selector,

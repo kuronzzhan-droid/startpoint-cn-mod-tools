@@ -3,10 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, CharacterSummary } from "../../api";
 import { boss, BossListItem } from "../../bossApi";
 import {
-  aggregateBreakdown, aggregateByCharacter, bossQuestOption, DEFAULT_PRACTICE_QUEST, devBattleSpec, devrunApi,
+  aggregateBreakdown, aggregateByCharacter, baselineLabel, BaselineQuest, bossQuestOption, DEFAULT_PRACTICE_QUEST, devBattleSpec, devrunApi,
   DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
   formatDelta, formatNumberCompact, formatSecondsMs, pushRecentQuest, readRecentQuests,
-  saveBossClearRate, SimulationReport,
+  saveBossClearRate, SHARED_BATTLE_NOTICE, SimulationReport,
 } from "../../devrunApi";
 import { Avatar } from "../common";
 import { TeamEditorModal } from "./TeamEditorModal";
@@ -20,6 +20,7 @@ export function SimulateCard({
   subjectId,
   draftRevision,
   candidate,
+  baselineQuest,
   status,
   issueCount,
   presets,
@@ -40,6 +41,7 @@ export function SimulateCard({
   subjectId: string;
   draftRevision: string;
   candidate: DevRunCandidateRef;
+  baselineQuest?: BaselineQuest;
   status: DevRunStatus | null;
   issueCount: number;
   presets: DevRunPresets | null;
@@ -96,7 +98,7 @@ export function SimulateCard({
       abortRef.current?.abort();
       if (requestId) devrunApi.cancel(requestId).catch(() => {});
     };
-  }, [kind, subjectId, draftRevision, candidate.draftHash]);
+  }, [kind, subjectId, draftRevision, candidate.draftHash, baselineQuest?.quest_category, baselineQuest?.quest_id]);
 
   // Estimate seed progress indicator while wfcheck simulate runs in-process.
   useEffect(() => {
@@ -137,9 +139,10 @@ export function SimulateCard({
 
   const questKey = (q: DevRunQuestOption) => `${q.quest_category}:${q.quest_id}`;
   const wfAvailable = status ? status.wfcheck.available : true;
+  const sharedBattle = selectedQuest.quest_category === 26;
 
   const runSimulate = () => {
-    if (!party || !comparisonReady) return;
+    if (!party || !comparisonReady || sharedBattle || !selectedQuest.quest_id) return;
     const spec = devBattleSpec(selectedQuest, party, settings);
 
     abortRef.current?.abort();
@@ -155,7 +158,7 @@ export function SimulateCard({
     }
 
     devrunApi.simulate(
-      { kind, id: subjectId, ...candidate, spec, seeds, requestId,
+      { kind, id: subjectId, ...candidate, spec, seeds, baselineQuest, requestId,
         baselineDraftHash: formalCharacter && comparison === "draft" ? frozenHash.trim() : undefined,
         baselineCharacterId: formalCharacter && comparison === "reference" ? referenceId.trim() : undefined },
       controller.signal,
@@ -187,15 +190,16 @@ export function SimulateCard({
   };
 
   const afterBreakdown = useMemo(() => aggregateBreakdown(report?.runs), [report]);
-  const beforeBreakdown = useMemo(() => aggregateBreakdown(report?.baseline_runs), [report]);
-  const charRows = useMemo(() => aggregateByCharacter(report?.runs, report?.baseline_runs), [report]);
+  const baselineRuns = report?.baseline?.kind === "invalid" ? undefined : report?.baseline_runs;
+  const beforeBreakdown = useMemo(() => aggregateBreakdown(baselineRuns), [baselineRuns]);
+  const charRows = useMemo(() => aggregateByCharacter(report?.runs, baselineRuns), [report, baselineRuns]);
 
   const cmp = report?.comparison;
   const sum = report?.summary;
   const baseline = report?.baseline;
   const showDelta = baseline?.kind !== "absent";
   const beforeLabel = baseline?.kind === "draft" ? `修订 ${baseline.revision}`
-    : baseline?.kind === "reference" ? `母本 ${baseline.characterId}` : "改前";
+    : baseline?.kind === "reference" && "characterId" in baseline ? `母本 ${baseline.characterId}` : "改前";
   const afterLabel = showDelta ? "改后" : "候选";
 
   return (
@@ -348,7 +352,7 @@ export function SimulateCard({
           <button
             type="button"
             class="primary"
-            disabled={!wfAvailable || !party || (formalCharacter && !comparisonReady)}
+            disabled={!wfAvailable || !party || sharedBattle || !selectedQuest.quest_id || !comparisonReady}
             onClick={runSimulate}
           >
             预演
@@ -364,8 +368,10 @@ export function SimulateCard({
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
+      {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
+      {baselineLabel(baseline) ? <p class="small muted">{baselineLabel(baseline)}</p> : null}
       {errorMsg || presetError ? <p class="small error-text" role="alert">{errorMsg || presetError}</p> : null}
-      {baseline?.kind === "absent" ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
+      {baseline?.kind === "absent" && "characterId" in baseline ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
       {formalCharacter && report?.draftHash ? <details class="small">
         <summary>本次候选 SHA（修订 {report.revision}）</summary>
         <code style={{ overflowWrap: "anywhere" }}>{report.draftHash}</code>
@@ -424,7 +430,7 @@ export function SimulateCard({
 
           <div class="devrun-bars" aria-label="伤害构成">
             <div class="small muted">伤害构成（悬停看数值与占比）</div>
-            {report.baseline_runs?.length ? (
+            {baselineRuns?.length ? (
               <div class="devrun-bar-row">
                 <span class="muted">{beforeLabel}</span>
                 <div class="devrun-bar-track">

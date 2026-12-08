@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 from tempfile import TemporaryDirectory
 
 from wf.deliver.changeset import relative_path, sha256, write_json
@@ -15,17 +16,21 @@ from wf.view.safety import local_output
 
 from .devrun import compile_dev_draft
 from .devrun_base import open_unity_base
+from .devrun_candidate import bind_candidate, require_current_base
 from .drafts import DraftError
 from .rehearsal_server import key_diff
 
 EXPORT_ROOT = REPOSITORY / "work/studio-exports"
-EXPORT_NAME = re.compile(r"(?:character|boss)-[A-Za-z0-9._-]+-\d{8}-\d{6}-\d{6}")
+EXPORT_NAME = re.compile(r"[a-z][a-z0-9_-]*-[A-Za-z0-9._-]+-\d{8}-\d{6}-\d{6}(?:-[0-9a-f]{12})?")
 TSV_HEADER = "#wf-client-data-overlay-v1\n#id\tversion\tlogical_path\tbase_sha256\tnew_sha256\tstore_key\tsource\n"
 LABELS = {"overlay": "客户端覆盖层", "full": "需整包", "server": "服务端"}
 WARNINGS = {"certificate": "证书表：需更新联机证书清单",
             "battle": "战斗表：PC 与安卓需同版同发"}
 CERTIFICATE_TABLES = {"boss_battle_quest", "boss_battle_stage_node"}
-BATTLE_TABLES = {"ability", "leader_ability", "action_skill", "character_status", "power_flip_action"}
+BATTLE_TABLES = {
+    "ability", "leader_ability", "action_skill", "character_status", "power_flip_action",
+    "practice_quest", "advent_event_quest", "hard_multi_event_quest", "boss_battle_stage_node_group",
+} | CERTIFICATE_TABLES
 
 
 def file_flags(logical: str) -> list[str]:
@@ -33,12 +38,11 @@ def file_flags(logical: str) -> list[str]:
     name = path.rsplit("/", 1)[-1]
     table = name.removesuffix(".orderedmap").removesuffix(".json")
     table = table.removesuffix("_iosbundled").removesuffix("_bundled")
-    if table in CERTIFICATE_TABLES:
-        return ["certificate"]
+    flags = ["certificate"] if table in CERTIFICATE_TABLES else []
     if (table in BATTLE_TABLES or path.startswith(("master/battle/", "battle/terrain/"))
             or re.search(r"\.(?:action\.dsl|esdl)(?:\.|$)", name)):
-        return ["battle"]
-    return []
+        flags.append("battle")
+    return flags
 
 
 def _write_file(root: Path, relative: str, raw: bytes):
@@ -47,16 +51,14 @@ def _write_file(root: Path, relative: str, raw: bytes):
     target.write_bytes(raw)
 
 
-def _client_entries(draft, baseline, root):
+def _client_entries(draft, root):
     rows, files = [], []
     for logical, raw in sorted(draft.members.items()):
         if any(ord(char) < 32 for char in logical):
             raise DraftError(f"导出逻辑路径包含控制字符：{logical!r}")
         flags = file_flags(logical)
         digest = sha256(raw)
-        matches = baseline.matches(logical)
-        if logical in draft.unity_preimages and matches != draft.unity_preimages[logical]:
-            raise DraftError(f"Unity 导出基底已变化，请重新校验：{logical}")
+        matches = draft.unity_preimages[logical]
         base_shas = sorted({m.sha256 for m in matches if m.sha256 != digest})
         if matches and not base_shas:
             continue
@@ -85,17 +87,16 @@ def _server_entries(draft, server_dir, root):
         before_sha = draft.server_before[target]
         if before_sha == digest:
             continue
-        server_root = Path(server_dir).resolve()
-        prior_file = (server_root / target).resolve()
-        if not prior_file.is_relative_to(server_root):
-            raise DraftError(f"服务端镜像目标越界：{target}")
-        before = prior_file.read_bytes() if prior_file.is_file() else None
+        prior_file = None
+        if server_dir is not None:
+            server_root = Path(server_dir).resolve()
+            prior_file = (server_root / target).resolve()
+            if not prior_file.is_relative_to(server_root):
+                raise DraftError(f"服务端镜像目标越界：{target}")
+        before = prior_file.read_bytes() if prior_file is not None and prior_file.is_file() else None
         if (sha256(before) if before is not None else None) != before_sha:
             raise DraftError(f"服务端镜像已变化，请重新导出：{target}")
-        if before_sha is not None:
-            before_doc = json.loads(before.decode("utf-8-sig"))
-        else:
-            before_doc = {}
+        before_doc = json.loads(before.decode("utf-8-sig")) if before is not None else {}
         added, replaced, removed = key_diff(before_doc, json.loads(raw.decode("utf-8-sig")))
         source = f"server/{target}"
         _write_file(root, source, raw)
@@ -109,7 +110,7 @@ def _server_entries(draft, server_dir, root):
 
 def _report(document):
     rows = ["# 编辑台导出", "", f"草稿 `{document['draftName']}`，修订 {document['revision']}。",
-            f"候选 SHA-256 `{document['draftHash']}`。",
+            f"候选 SHA-256 {document['draftHash']}。",
             "", "## 文件与去向", "", "| 逻辑路径 | 去向 | 标记 | 导出文件 |",
             "| --- | --- | --- | --- |"]
     for item in document["files"]:
@@ -141,16 +142,19 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
     root = local_output(EXPORT_ROOT)
     root.mkdir(parents=True, exist_ok=True)
     now = datetime.now().astimezone()
-    target = root / f"{draft.name}-{now:%Y%m%d-%H%M%S-%f}"
+    target = root / f"{draft.name}-{now:%Y%m%d-%H%M%S-%f}-{secrets.token_hex(6)}"
     # A completed directory becomes visible only after all payloads and reports exist.
     with TemporaryDirectory(prefix=".export-", dir=root) as staging:
         stage = Path(staging)
         base_warnings = []
         if draft.members:
-            with open_unity_base(config, require_export_layers=True) as baseline:
-                files = _client_entries(draft, baseline, stage)
+            with open_unity_base(config, version=draft.base_version, require_export_layers=True) as baseline:
+                latest = bind_candidate(draft, baseline)
+                if latest.draft_hash != draft.draft_hash:
+                    raise DraftError("Unity 基底发布前像已变化，请重新校验并导出")
                 if baseline.store is None:
                     base_warnings.append("本次基底未挂载 PC store。归类依据为 bundle 和 supplement。")
+            files = _client_entries(draft, stage)
             mismatches = [item["logicalPath"] for item in files
                           if item["base"] and item["draftBeforeSha256"]
                           and item["draftBeforeSha256"] != item["base"][0]["sha256"]]
@@ -167,11 +171,12 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
         warnings = [message for flag, message in WARNINGS.items() if any(flag in file["flags"] for file in files)]
         document = {"schema": "wf-studio-devrun-export/1", "exportId": target.name, "output": str(target),
                     "createdAt": now.isoformat(), "kind": kind, "subjectId": draft.subject_id,
-                    "draftName": draft.name, "revision": draft.revision, "draftHash": draft.draft_hash,
-                    "files": files,
+                    "draftName": draft.name, **draft.binding(), "files": files,
+                    "candidate": draft.manifest(),
                     "counts": counts, "warnings": [*warnings, *base_warnings]}
         write_json(stage / "export.json", document)
         (stage / "EXPORT.md").write_text(_report(document), encoding="utf-8", newline="\n")
+        require_current_base(draft, config)
         stage.rename(target)
     return document
 

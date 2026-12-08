@@ -1,7 +1,7 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
 import { useEffect, useState } from "preact/hooks";
 import {
-  DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevBattleSettings,
+  BaselineQuest, DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevBattleSettings,
   DevRunKind, DevRunPresets,
   DevRunQuestOption, DevRunStatus, ValidationIssue,
 } from "../../devrunApi";
@@ -36,6 +36,7 @@ export function DevRunDock({
   element,
   initialQuest,
   siblingQuests,
+  baselineQuest,
   inDrawer,
   formalCharacter,
   onLocateIssue,
@@ -48,6 +49,7 @@ export function DevRunDock({
   element?: string | null;
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
+  baselineQuest?: BaselineQuest;
   inDrawer?: boolean;
   formalCharacter?: boolean;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
@@ -58,8 +60,10 @@ export function DevRunDock({
   const revision = draftRequestRevision(draftRevision);
   const presetKey = JSON.stringify([kind, subjectId, characterId, element, kind === "character" && draftRevision]);
   const [loadedPresetKey, setLoadedPresetKey] = useState("");
-  const candidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey, candidate);
+  const preset = loadedPresetKey === presetKey && formalCharacter ? presets : null;
+  const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision, preset?.draftHash);
+  const bound = preset ?? validation.report;
+  const candidate = { revision, draftHash: bound?.draftHash, baseSnapshotSha256: bound?.baseSnapshotSha256 };
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
@@ -109,6 +113,7 @@ export function DevRunDock({
         subjectId={subjectId}
         draftRevision={draftRevision}
         candidate={candidate}
+        baselineQuest={baselineQuest}
         status={status}
         issueCount={issueCount}
         presets={loadedPresetKey === presetKey ? presets : null}

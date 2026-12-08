@@ -13,6 +13,7 @@ from wf.studio import pf_catalog
 from wf.studio.capability_artifacts import UnityKindSource
 from wf.studio.devrun import CompiledDevDraft, DevRunConfig, DevRunConfigError
 from wf.studio.devrun_base import OVERLAY, open_unity_base, snapshot_digest
+from wf.studio.devrun_candidate import bind_candidate
 from wf.studio.devrun_export import _client_entries
 from wf.studio.deliver_media import encode_tree
 from wf.studio.drafts import DraftError, DraftStore
@@ -76,7 +77,7 @@ def test_p3_effective_bytes_and_p5_raw_hashes(unity, tmp_path):
         assert effective.match.sha256 == sha256(replacement)
         draft = CompiledDevDraft("boss", "fixture", "boss-fixture", 1, {TERRAIN: b"new"}, {}, {})
         export_dir = tmp_path / "export"
-        files = _client_entries(draft, base, export_dir)
+        files = _client_entries(bind_candidate(draft, base), export_dir)
         assert files[0]["base"][0]["sha256"] == sha256(cdn)
         tsv = (export_dir / "entries/entries.tsv").read_text(encoding="utf-8")
         assert sha256(cdn) in tsv and sha256(replacement) not in tsv
