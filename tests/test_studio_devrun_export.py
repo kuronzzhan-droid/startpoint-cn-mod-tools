@@ -49,8 +49,9 @@ def release_input(tmp_path, monkeypatch):
     draft = CompiledDevDraft("character", "111003", "character-111003", 3,
                             {ABILITY: b"new ability", ART: b"portrait", QUEST: b"quest", TERRAIN: b"map"},
                             {TARGET: b'{"ability":{"one":2,"new":4}}'}, {TARGET: sha256(before)})
-    monkeypatch.setattr(devrun_export, "compile_dev_draft", lambda *args: draft)
-    return root, SimpleNamespace(server_dir=tmp_path / "mirror"), config, draft
+    app = SimpleNamespace(server_dir=tmp_path / "mirror",
+                          devrun_compilers={"character": lambda *_: draft})
+    return root, app, config, draft
 
 
 def test_export_classification_overlay_tsv_and_server_diff(release_input):
@@ -65,7 +66,7 @@ def test_export_classification_overlay_tsv_and_server_diff(release_input):
     assert json.loads((output / "export.json").read_text("utf-8")) == result
     entries = {item["logicalPath"]: (item["destination"], item["flags"]) for item in result["files"]}
     assert entries == {ABILITY: ("overlay", ["battle"]), ART: ("full", []),
-                       QUEST: ("full", ["certificate"]), TERRAIN: ("full", ["battle"]),
+                       QUEST: ("full", ["certificate", "battle"]), TERRAIN: ("full", ["battle"]),
                        TARGET: ("server", ["battle"])}
 
     rows = [line.split("\t") for line in (output / "entries/entries.tsv").read_text("utf-8").splitlines()
@@ -98,7 +99,12 @@ def test_export_refuses_stale_revision_and_never_publishes_partial_output(releas
 
 
 @pytest.mark.parametrize(("logical", "flags"), [
-    ("master/quest/boss_battle_stage_node.orderedmap", ["certificate"]),
+    ("master/quest/boss_battle_stage_node.orderedmap", ["certificate", "battle"]),
+    ("master/quest/practice/practice_quest.orderedmap", ["battle"]),
+    ("master/quest/event/advent_event_quest.orderedmap", ["battle"]),
+    ("master/quest/event/hard_multi_event_quest.orderedmap", ["battle"]),
+    ("production_en/master/quest/event/advent_event_quest_iosbundled.orderedmap", ["battle"]),
+    ("assets/hard_multi_event_quest.json", ["battle"]),
     ("master/ability/leader_ability.orderedmap", ["battle"]),
     ("master/skill/action_skill.orderedmap", ["battle"]),
     ("master/character/character_status.orderedmap", ["battle"]),
