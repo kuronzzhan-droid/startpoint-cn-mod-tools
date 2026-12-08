@@ -32,11 +32,12 @@ export function ExportCard({ kind, subjectId, validate, validating, hasIssues }:
     setError("");
     try {
       const report = await validate();
-      if (controller.signal.aborted || !report) return;
+      if (controller.signal.aborted) return;
+      if (!report?.draftHash) throw new Error("请取得当前候选的校验报告后再导出");
       const exported = await devrunApi.exportDraft({
         kind, id: subjectId, revision: report.revision, draftHash: report.draftHash,
       }, controller.signal);
-      setResult(exported);
+      if (!controller.signal.aborted) setResult(exported);
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -88,6 +89,9 @@ export function ExportCard({ kind, subjectId, validate, validating, hasIssues }:
             .filter(([, count]) => count > 0).map(([key, count]) => `${DESTINATION[key as ExportDestination]} ${count}`).join(" · ")}</span>
           <button type="button" onClick={openDirectory}>打开输出目录</button>
         </div>
+        {result.draftHash ? <div class="small mono muted" title={result.draftHash}>
+          候选 {result.draftHash.slice(0, 12)}{result.revision != null ? ` · 修订 ${result.revision}` : ""}
+        </div> : null}
         <div class="small mono muted devrun-export-path">{result.output}</div>
       </> : null}
       {error ? <p class="small error-text" role="alert">{error}</p> : null}

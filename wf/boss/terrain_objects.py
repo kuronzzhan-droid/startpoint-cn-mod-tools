@@ -70,9 +70,11 @@ def next_id(tree):
                 for obj in group.get("objects", []) if type(obj.get("id", 0)) is int), default=0) + 1
 
 
-def fresh_objects(tree, incoming):
+def fresh_objects(tree, incoming, *, respect_next_id=False):
     result = copy.deepcopy(incoming)
     first = next_id(tree)
+    if respect_next_id and type(tree.get("nextobjectid")) is int:
+        first = max(first, tree["nextobjectid"])
     for index, obj in enumerate(result):
         obj["id"] = first + index
     if "nextobjectid" in tree:
@@ -81,7 +83,7 @@ def fresh_objects(tree, incoming):
 
 
 def coordinate(value, *, size=False):
-    if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > 1_000_000:
+    if type(value) not in (int, float) or abs(value) > 1_000_000 or not math.isfinite(value):
         raise ValueError("terrain coordinate must be a finite number in -1000000..1000000")
     if size and value < 0:
         raise ValueError("terrain width/height must be nonnegative")
@@ -97,7 +99,8 @@ def require_within_bounds(obj, boundary, *, layer_name=""):
     if any(rect[axis] < box[axis]
            or rect[axis] + rect[size] > box[axis] + box[size]
            for axis, size in (("x", "width"), ("y", "height"))):
-        raise ValueError(f"CUSTOM_POSITION {layer_name}/{obj.get('name', '')} rectangle is outside BOUNDS")
+        label = obj.get("name") or obj.get("id", "")
+        raise ValueError(f"{obj.get('type', 'object')} {layer_name}/{label} rectangle is outside BOUNDS")
 
 
 def move_to_bounds(obj, source, target):

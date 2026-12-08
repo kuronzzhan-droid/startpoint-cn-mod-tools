@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .devrun import DevRunConfigError, DevRunService
+from .devrun_candidate import DevRunInputError
 from .drafts import DraftError
 
 
@@ -38,6 +39,8 @@ class DevRunRoutes:
             return json_response(fn())
         except DevRunConfigError as exc:
             return json_response(exc.payload(), exc.status)
+        except DevRunInputError as exc:
+            return json_response(exc.payload(), 400)
 
     def status(self, query):
         from .server import json_response
@@ -87,7 +90,11 @@ class DevRunRoutes:
         seed_list = body.get("seedList") or body.get("seed_list")
         if seed_list is not None and not isinstance(seed_list, list):
             raise DraftError("seedList 必须是数组")
-        baseline_dir = str(body.get("baselineDir") or body.get("baseline_dir") or "default")
+        baseline_dir = body.get("baselineDir", body.get("baseline_dir", "default"))
+        if baseline_dir is None:
+            baseline_dir = "default"
+        if not isinstance(baseline_dir, str):
+            raise DraftError("baselineDir 必须是字符串")
         request_id = body.get("requestId") or body.get("request_id")
         baseline_hash = body.get("baselineDraftHash")
         if baseline_hash is not None and (not isinstance(baseline_hash, str)
@@ -104,6 +111,7 @@ class DevRunRoutes:
             seed_list=seed_list,
             baseline_dir=baseline_dir,
             request_id=str(request_id) if request_id else None,
+            baseline_quest=body.get("baselineQuest"),
             baseline_hash=baseline_hash,
             baseline_character=str(baseline_character) if baseline_character is not None else None,
             **_binding(body),
@@ -117,9 +125,6 @@ class DevRunRoutes:
     def export(self, query, body):
         from .devrun_export import export_draft
         kind, subject_id = self._subject(body)
-        revision = body.get("revision")
-        if revision is not None and (type(revision) is not int or revision < 0):
-            raise DraftError("revision 必须是非负整数")
         try:
             return self._run(lambda: export_draft(
                 self.app, self.service.config(), kind, subject_id, **_binding(body)))

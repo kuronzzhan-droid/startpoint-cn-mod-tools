@@ -1,11 +1,12 @@
 // BossDetail first tab「总览」: read-only vertical stage diagram + summary bar.
 import { useEffect, useMemo, useState } from "preact/hooks";
-import { BehaviorDoc, BossDoc, BossEnemy } from "../../bossApi";
+import { BehaviorDoc, BossDoc, BossEnemy, StageRead } from "../../bossApi";
 import {
   devrunApi, formatNumberCompact, onBossClearRateChange, readBossClearRate,
 } from "../../devrunApi";
 import { ElementBadge, Notice } from "../common";
 import { ENEMY_ELEMENTS, present, questElement } from "./bossModel";
+import { StageTab } from "./stageAuthoring";
 import { useSection } from "./bossOps";
 
 const cell = (row: string[] | undefined, i: number) => (row && row[i] !== undefined ? row[i] : "");
@@ -222,4 +223,59 @@ export function BossStageOverview({
       </div>
     </div>
   );
+}
+
+export function StageOverview({ draft, onJump }: {
+  draft: StageRead; onJump: (tab: Exclude<StageTab, "overview">, key: string) => void;
+}) {
+  const encounter = draft.encounter;
+  const phase = [...draft.checks].reverse().find((check) => check.rule === "boss.stage-phases" && !check.blocking);
+  const waves = encounter?.terrain.waves ?? [];
+  const element = questElement(String(encounter?.recommendedElement ?? ""));
+  const hp = encounter?.enemies.map((enemy) => enemy.max_hp) ?? [];
+  const total = hp.length && hp.every((value) => typeof value === "number")
+    ? hp.reduce<number>((sum, value) => sum + (value ?? 0), 0) : null;
+  return <div class="boss-stage-overview">
+    <div class="bso-summary" aria-label="关卡汇总">
+      <div class="bso-stat"><span class="bso-stat-label">总 HP</span><span class="bso-stat-val">{total === null ? "—" : formatNumberCompact(total)}</span></div>
+      <div class="bso-stat"><span class="bso-stat-label">波次数</span><span class="bso-stat-val">{waves.length}</span></div>
+      <div class="bso-stat"><span class="bso-stat-label">推荐属性</span><span class="bso-stat-val">{element ? <><ElementBadge element={element} />{element}</> : "—"}</span></div>
+      <div class="bso-stat"><span class="bso-stat-label">上次预演通关率</span><span class="muted small">未预演</span></div>
+    </div>
+    {!waves.length && <Notice>在「遭遇」选择首波来源。</Notice>}
+    <div class="bso-phases" aria-label="阶段结构图">
+      {waves.map((wave, index) => {
+        const enemies = encounter?.enemies.filter((enemy) => String(enemy.wave) === wave.name) ?? [];
+        const privateBoss = enemies.some((enemy) => enemy.code === draft.allocation.boss);
+        return <article class="bso-phase-row" key={wave.name}>
+          <div class="bso-phase-col"><button class="bso-cell-btn" onClick={() => onJump("encounter", wave.name)}>
+            <span class="bso-phase-head">第 {index + 1} 波</span>
+            <span class="small muted">{triggerSummary(index)}</span>
+          </button></div>
+          <div class="bso-phase-col"><div class="bso-enemy-list">{enemies.map((enemy) =>
+            <button type="button" class="bso-enemy-card" key={`${enemy.kind}:${enemy.mode}:${enemy.slot}`}
+              onClick={() => onJump("encounter", wave.name)}>
+              <ElementBadge element={enemyElementName(enemy, element)} />
+              <div class="bso-enemy-main">
+                <span class="bso-enemy-name">{enemyDisplayName(enemy)}</span>
+                <span class="bso-enemy-meta">Lv{enemy.level} · {MODE_TEXT[enemy.mode] ?? enemy.mode}
+                  {enemy.max_hp !== undefined ? ` · HP ${formatNumberCompact(enemy.max_hp)}` : ""}</span>
+              </div>
+            </button>)}</div></div>
+          <div class="bso-phase-col">
+            <button class="bso-cell-btn" onClick={() => onJump("terrain", wave.name)}>
+              <span class="small muted">地形 / 机关</span>
+              <span class="small mono">{wave.position_names.join(" · ") || wave.name}</span>
+            </button>
+            {privateBoss && phase && <button class="bso-cell-btn" onClick={() => onJump("behavior", phase.states?.[0] ?? "")}>
+              <span class="small muted">Boss 行为</span>
+              <span class="small mono">{phase.states?.join(" · ") || phase.kind}</span>
+              {phase.transitions?.map((edge) =>
+                <span class="small mono">{edge.from} → {edge.to} · {edge.kind}</span>)}
+            </button>}
+          </div>
+        </article>;
+      })}
+    </div>
+  </div>;
 }

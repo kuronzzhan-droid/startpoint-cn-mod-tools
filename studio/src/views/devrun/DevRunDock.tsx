@@ -1,9 +1,9 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
 import { useEffect, useState } from "preact/hooks";
 import {
-  DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevBattleSettings,
+  BaselineQuest, boundStageQuest, DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevBattleSettings,
   DevRunKind, DevRunPresets,
-  DevRunQuestOption, DevRunStatus, ValidationIssue,
+  DevRunQuestOption, DevRunStatus, SHARED_BATTLE_NOTICE, ValidationIssue,
 } from "../../devrunApi";
 import { BattleCard } from "./BattleCard";
 import { ExportCard } from "./ExportCard";
@@ -36,6 +36,8 @@ export function DevRunDock({
   element,
   initialQuest,
   siblingQuests,
+  baselineQuest,
+  bindStageEntry = false,
   inDrawer,
   formalCharacter,
   onLocateIssue,
@@ -48,6 +50,8 @@ export function DevRunDock({
   element?: string | null;
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
+  baselineQuest?: BaselineQuest;
+  bindStageEntry?: boolean;
   inDrawer?: boolean;
   formalCharacter?: boolean;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
@@ -58,13 +62,17 @@ export function DevRunDock({
   const revision = draftRequestRevision(draftRevision);
   const presetKey = JSON.stringify([kind, subjectId, characterId, element, kind === "character" && draftRevision]);
   const [loadedPresetKey, setLoadedPresetKey] = useState("");
-  const candidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey, candidate);
+  const presetCandidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
+  const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision, presetCandidate);
+  const candidate = bindStageEntry ? { revision, draftHash: validation.report?.draftHash } : presetCandidate;
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
   const [party, setParty] = useState<DevBattlePartySpec | null>(null);
   const [settings, setSettings] = useState<DevBattleSettings>({ auto: true, time_limit_sec: 180 });
+  const trialQuest = bindStageEntry ? boundStageQuest(validation.report, revision, initialQuest) : selectedQuest;
+  const trialNotice = initialQuest?.quest_category === 26 || validation.report?.entry?.category === 26
+    ? SHARED_BATTLE_NOTICE : initialQuest ? "请先校验当前候选" : "请先挂载练习或 Advent 单人入口";
 
   useEffect(() => {
     devrunApi.status().then(setStatus, () => setStatus(null));
@@ -104,16 +112,18 @@ export function DevRunDock({
         status={status}
         onLocateIssue={onLocateIssue}
       />
+      {trialQuest ? <>
       <SimulateCard
         kind={kind}
         subjectId={subjectId}
         draftRevision={draftRevision}
         candidate={candidate}
+        baselineQuest={baselineQuest}
         status={status}
         issueCount={issueCount}
         presets={loadedPresetKey === presetKey ? presets : null}
         presetError={presetError}
-        selectedQuest={selectedQuest}
+        selectedQuest={trialQuest}
         onQuestChange={setSelectedQuest}
         siblingQuests={siblingQuests}
         partyMode={partyMode}
@@ -131,11 +141,12 @@ export function DevRunDock({
         candidate={candidate}
         status={status}
         issueCount={issueCount}
-        selectedQuest={selectedQuest}
+        selectedQuest={trialQuest}
         party={currentParty}
         settings={settings}
         partyLabel={partyLabel}
       />
+      </> : <p class="small muted">{trialNotice}</p>}
       <ExportCard key={`${kind}:${subjectId}:${draftRevision}`} kind={kind} subjectId={subjectId}
         validate={() => validation.runValidate(false, true)}
         validating={validation.state === "running"}

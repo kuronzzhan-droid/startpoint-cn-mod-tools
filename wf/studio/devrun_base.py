@@ -152,7 +152,10 @@ class UnityAssetBase:
                 before = expected[logical]
                 old = "缺席" if before is None else f"{before.layer}/{before.key} SHA-256 {before.sha256}"
                 new = "缺席" if current is None else f"{current.layer}/{current.key} SHA-256 {current.sha256}"
-                raise DraftError(f"Unity 基底已变化：{logical}（原 {old}，现 {new}）")
+                from .devrun_candidate import DevRunInputError
+
+                raise DevRunInputError(f"Unity 基底已变化：{logical}（原 {old}，现 {new}）",
+                                       logical=logical, code="devrun_base_drift")
 
     def corridor_asset(self, logical):
         source = next(_members(self.corridor, self._store_keys(logical), "sr005"), None)

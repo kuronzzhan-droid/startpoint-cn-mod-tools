@@ -12,11 +12,15 @@ const LAYER_LABEL: Record<string, string> = {
 };
 
 export function useDevRunValidation(
-  kind: DevRunKind, subjectId: string, draftListenKey: string, candidate: DevRunCandidateRef = {},
+  kind: DevRunKind, subjectId: string, draftListenKey: string, draftRevision: string, candidate: DevRunCandidateRef = {},
 ) {
   const [state, setState] = useState<"idle" | "running" | "ok" | "error">("idle");
-  const [report, setReport] = useState<ValidationReport | null>(null);
+  const [checked, setChecked] = useState<{ key: string; report: ValidationReport } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const key = JSON.stringify([kind, subjectId, draftRevision]);
+  const report = checked?.key === key ? checked.report : null;
+  const currentKey = useRef(key);
+  currentKey.current = key;
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -35,33 +39,36 @@ export function useDevRunValidation(
     try {
       const res = await devrunApi.validate({ kind, id: subjectId, ...candidateRef.current, allTables, force },
         controller.signal);
-      if (seq !== seqRef.current) return;
-      setReport(res);
+      if (seq !== seqRef.current || key !== currentKey.current) return;
+      setChecked({ key, report: res });
       setState(res.ok && res.issues.length === 0 ? "ok" : "error");
       return res;
     } catch (err) {
-      if (seq !== seqRef.current || controller.signal.aborted) return;
+      if (seq !== seqRef.current || key !== currentKey.current || controller.signal.aborted) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
-      setReport(null);
+      setChecked(null);
       setState("error");
     }
   };
 
-  // Reset when switching subject.
+  const runLatest = useRef(runValidate);
+  runLatest.current = runValidate;
+
+  // Reset when switching candidate.
   useEffect(() => {
     abortRef.current?.abort();
     seqRef.current++;
     setState("idle");
-    setReport(null);
+    setChecked(null);
     setErrorMsg(null);
-  }, [kind, subjectId, candidate.revision]);
+  }, [key]);
 
   // Auto-run 1.5s after draft save (onDraftChange).
   useEffect(() => {
     const unsubscribe = onDraftChange((changed) => {
       if (changed !== draftListenKey) return;
       if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => runValidate(false), 1500);
+      timerRef.current = setTimeout(() => runLatest.current(false), 1500);
     });
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   BattleJob, devBattleSpec, devrunApi, DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunQuestOption,
-  DevRunStatus, formatNumberCompact, formatSecondsMs,
+  DevRunStatus, formatNumberCompact, formatSecondsMs, SHARED_BATTLE_NOTICE,
 } from "../../devrunApi";
 
 const OUTCOME_LABEL: Record<string, string> = {
@@ -61,6 +61,7 @@ export function BattleCard({
 
   const active = job !== null && (job.status === "queued" || job.status === "starting" || job.status === "running");
   const playerAvailable = status?.player.available ?? false;
+  const sharedBattle = selectedQuest.quest_category === 26;
 
   const startPolling = (jobId: string) => {
     stopPolling();
@@ -81,7 +82,7 @@ export function BattleCard({
   };
 
   const launch = () => {
-    if (!party || !playerAvailable) return;
+    if (!party || !playerAvailable || sharedBattle || !selectedQuest.quest_id) return;
     setErrorMsg(null);
     setCopied(false);
     const spec = devBattleSpec(selectedQuest, party, settings, {
@@ -157,7 +158,7 @@ export function BattleCard({
         <button
           type="button"
           class="primary"
-          disabled={!playerAvailable || !party || active}
+          disabled={!playerAvailable || !party || active || sharedBattle || !selectedQuest.quest_id}
           onClick={launch}
         >
           在游戏里试战
@@ -166,6 +167,7 @@ export function BattleCard({
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
+      {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
       {status && !playerAvailable ? (
         <div class="devrun-player-disabled">
           <div>{status.player.hint}</div>
@@ -177,6 +179,7 @@ export function BattleCard({
 
       {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
 
+      {job?.revision != null ? <span class="small muted">试战修订 {job.revision}</span> : null}
       {job && active ? (
         <div class="devrun-status-line">
           <span class="loading-ring" aria-hidden="true" />

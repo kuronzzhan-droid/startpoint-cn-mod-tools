@@ -1,13 +1,14 @@
 """Merged master tables and collision evidence in P3's probe order."""
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import json
 import struct
 import zlib
 
 from wf.deliver.changeset import relative_path
-from wf_quest_lib import parse_node
+from wf.boss.edit_state import parse_native_node
 
 from .drafts import DraftError
 
@@ -48,7 +49,7 @@ def _add_missing(rows, extra):
 
 def _decode(raw, logical):
     try:
-        return parse_node(raw)
+        return deepcopy(parse_native_node(raw, logical))
     except (ValueError, TypeError, struct.error, zlib.error) as exc:
         raise DraftError(f"Unity 基底表无法解码：{logical}：{exc}") from exc
 
