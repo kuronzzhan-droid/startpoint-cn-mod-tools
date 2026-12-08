@@ -36,6 +36,15 @@ def entrances(tables, quest):
     return result
 
 
+def practice_folder(table, folder_id):
+    """Read the existing directory leaf referenced by practice quest c0."""
+    text = s.get_leaf(table(s.PRACTICE_FOLDER), (folder_id,))
+    rows = s.parse_rows(text) if isinstance(text, str) else []
+    if len(rows) != 1 or len(rows[0]) < 2 or not all(s.present(cell) for cell in rows[0][:2]):
+        raise ValueError(f"练习入口缺少有效目录（名称及缩略图）：{s.PRACTICE_FOLDER}/{folder_id}")
+    return rows[0]
+
+
 def reward_window(table, kind, path, row):
     """Validate the attached entry and report its effective native JST window."""
     from .scene_types import AE, parse_jst_datetime

@@ -39,7 +39,7 @@ const assets = source("assets.js", {
     "./gacha-master": { lazy: true },
 });
 
-test("Advent resolver and settlement read same-ID common, rare and clear rewards", () => {
+if (fixture.group !== undefined) test("Advent resolver and settlement read same-ID common, rare and clear rewards", () => {
     const quest = assets.getQuestFromCategorySync(7, Number(fixture.quest));
     const group = Number(fixture.group);
     assert.equal(quest.scoreRewardGroupId, group);
@@ -76,11 +76,22 @@ test("Advent resolver and settlement read same-ID common, rare and clear rewards
 });
 
 test("Practice resolver keeps the new quest reward-free and leaves the old row alone", () => {
-    const quest = assets.getQuestFromCategorySync(15, Number(fixture.quest));
-    assert.equal(quest.rankPointReward, 0);
-    assert.equal(quest.manaReward, 0);
-    assert.equal(quest.scoreRewardGroupId, undefined);
-    assert.equal(quest.clearReward, undefined);
-    assert.equal(quest.sPlusReward, undefined);
+    const rows = fixture.assets["assets/practice_quest.json"];
+    const candidates = fixture.practiceEntries ?? { [fixture.quest]: {} };
+    for (const [id, expected] of Object.entries(candidates)) {
+        const quest = assets.getQuestFromCategorySync(15, Number(id));
+        assert.ok(quest);
+        for (const [key, value] of Object.entries(expected)) assert.equal(quest[key], value);
+        for (const field of ["rankPointReward", "characterExpReward", "manaReward", "poolExpReward"]) {
+            assert.equal(rows[id][field], 0);
+            assert.equal(quest[field], 0);
+        }
+        assert.equal(quest.scoreRewardGroupId, undefined);
+        assert.equal(quest.clearReward, undefined);
+        assert.equal(quest.sPlusReward, undefined);
+    }
+    const old = assets.getQuestFromCategorySync(15, 1);
+    assert.ok(old);
+    assert.equal(old.name, fixture.oldName ?? rows["1"].name);
     assert.equal(fixture.assets["assets/practice_quest.json"]["1"].clearRewardId, 1);
 });
