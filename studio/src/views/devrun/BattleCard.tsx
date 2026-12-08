@@ -40,6 +40,7 @@ export function BattleCard({
   const [job, setJob] = useState<BattleJob | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [launching, setLaunching] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const stopPolling = () => {
@@ -80,7 +81,8 @@ export function BattleCard({
   };
 
   const launch = () => {
-    if (!party || !playerAvailable || sharedBattle || !selectedQuest.quest_id) return;
+    if (!party || !playerAvailable || launching || active || sharedBattle || !selectedQuest.quest_id) return;
+    setLaunching(true);
     setErrorMsg(null);
     setCopied(false);
     const spec: DevBattleSpec = {
@@ -100,12 +102,12 @@ export function BattleCard({
         }
       },
       (err: Error) => setErrorMsg(err.message),
-    );
+    ).finally(() => setLaunching(false));
   };
 
   const cancel = () => {
     if (!job) return;
-    devrunApi.cancel(job.id).catch(() => {});
+    devrunApi.cancel(job.id).catch((err: Error) => setErrorMsg(err.message));
   };
 
   const copyStack = () => {
@@ -159,7 +161,7 @@ export function BattleCard({
         <button
           type="button"
           class="primary"
-          disabled={!playerAvailable || !party || active || sharedBattle || !selectedQuest.quest_id}
+          disabled={!playerAvailable || !party || launching || active || sharedBattle || !selectedQuest.quest_id}
           onClick={launch}
         >
           在游戏里试战
@@ -171,9 +173,10 @@ export function BattleCard({
       {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
       {status && !playerAvailable ? (
         <div class="devrun-player-disabled">
-          <div>{status.player.hint}</div>
+          <div>{status.player.error || status.player.hint}</div>
           <div class="mono small muted">
-            {status.player.path ? `路径：${status.player.path}` : `配置项：${status.player.configKey}`}
+            {status.player.configKey === "devrun.player_exe" && status.player.path
+              ? `路径：${status.player.path}` : `配置项：${status.player.configKey}`}
           </div>
         </div>
       ) : null}
@@ -184,11 +187,7 @@ export function BattleCard({
       {job && active ? (
         <div class="devrun-status-line">
           <span class="loading-ring" aria-hidden="true" />
-          <span>
-            {job.status === "queued"
-              ? (job.gate?.message || `Unity/Player 已占 ${job.gate?.busy ?? 2}/${job.gate?.slots ?? 2}，等待中`)
-              : job.stageLabel}
-          </span>
+          <span>{job.stageLabel}</span>
         </div>
       ) : null}
 
