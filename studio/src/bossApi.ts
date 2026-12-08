@@ -291,7 +291,7 @@ export interface StageRead {
   changeset: Changeset;
   encounter: { fieldData: string; field: string; zone: string; level: number;
     recommendedElement: number; cooperative: boolean; waveMap: Record<string, string>;
-    zoneRows: { path: string[]; row: string[] }[]; enemies: BossEnemy[]; terrain: TerrainDoc } | null;
+    zoneRows: { path: string[]; row: string[] }[]; enemies: (BossEnemy & { origin: "native" | "custom" })[]; terrain: TerrainDoc } | null;
   practice: StageEntry | null;
   activity: StageEntry | null;
   shop: { categoryId?: string; productIds?: string[] } | null;

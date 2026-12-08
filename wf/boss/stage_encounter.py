@@ -211,6 +211,9 @@ def read_encounter(inputs, ids, check):
         return None
     view = EncounterView(inputs)
     rows, roster = _enemies(view, ids["zone"], check["level"])
+    custom_codes = {*check.get("aliases", ()), ids["boss"]}
+    for enemy in roster:
+        enemy["origin"] = "custom" if enemy["code"] in custom_codes else "native"
     return {**{key: check[key] for key in ("level", "recommendedElement", "cooperative", "waveMap")},
             "fieldData": ids["fieldData"], "field": ids["field"], "zone": ids["zone"],
             "zoneRows": rows, "enemies": roster, "terrain": read_terrain(view, ids["terrain"])}

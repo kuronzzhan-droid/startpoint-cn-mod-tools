@@ -49,7 +49,7 @@ test("browser exercises both stage entries and legacy links against the fixture 
   page.setDefaultTimeout(15000);
   const shots = process.env.WF_STAGE_S09_SHOTS;
   if (shots) await mkdir(shots, { recursive: true });
-  const shot = (name) => shots && page.screenshot({ fullPage: name === "terrain", path: path.join(shots, `stage-S09-${name}.png`) });
+  const shot = (name) => shots && page.screenshot({ fullPage: false, path: path.join(shots, "stage-S09-" + name + "-r2.png") });
   const tab = (name) => page.getByRole("tab", { name, exact: true }).click();
   const fill = (label, value) => page.getByLabel(label, { exact: true }).fill(value);
   const write = async () => {
@@ -110,6 +110,14 @@ test("browser exercises both stage entries and legacy links against the fixture 
     await page.getByRole("button", { name: "确认删除", exact: true }).click();
     const deleted = await write();
     assert.deepEqual(deleted.checks.findLast((check) => check.rule === "boss.stage-encounter").waves, ["0", "1"]);
+    const waves = page.locator('ul[data-stage-key="waveOrder"]');
+    const waveText = await waves.innerText();
+    assert.match(waveText, /单人 · 首领 ·\s*原生/);
+    assert.match(waveText, /协力 · 首领 ·\s*原生/);
+    assert.match(waveText, /单人／协力 · 杂兵 ·\s*原生/);
+    assert.doesNotMatch(waveText, /\b(single|multi|coop|original|minion)\b/);
+    assert.equal(await waves.evaluate((list) => getComputedStyle(list).listStyleType), "none");
+    await page.evaluate(() => scrollTo(0, 0));
     await shot("waves");
     await tab("地形");
     await page.locator("canvas").waitFor();
@@ -131,6 +139,19 @@ test("browser exercises both stage entries and legacy links against the fixture 
     if (await page.getByRole("complementary", { name: "试战栏" }).isVisible()) {
       await page.getByRole("button", { name: "关闭", exact: true }).click();
     }
+    const topbar = page.locator(".topbar");
+    await page.evaluate(() => scrollTo(0, 0));
+    assert.equal((await topbar.boundingBox()).y, 0);
+    await page.evaluate(() => scrollTo(0, 400));
+    await page.waitForFunction(() => window.scrollY > 100);
+    assert.equal((await topbar.boundingBox()).y, 0);
+    assert.equal(await topbar.evaluate((bar) => bar.contains(document.elementFromPoint(10, 10))), true);
+    await page.locator('[data-stage-anchor="terrain"] button').last().scrollIntoViewIfNeeded();
+    assert.equal(await page.locator('[data-stage-anchor="terrain"] button').last().evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+    }), true);
+    await page.evaluate(() => scrollTo(0, 0));
     await shot("terrain");
     await tab("行为");
     await fill("原生 Boss 来源", "missing_boss");

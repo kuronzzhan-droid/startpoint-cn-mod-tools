@@ -5,6 +5,8 @@ import { Notice } from "../common";
 import { StageEditorProps, StageField, StageOp, StageText } from "./StageForm";
 import { moveWave, stageRequest } from "./stageAuthoring";
 
+const MODE_LABEL = { single: "单人", multi: "协力", both: "单人／协力" };
+
 export function StageEncounter({ draft, list, options, ...editor }: StageEditorProps & {
   draft: StageRead; list: BossList | null; options: BossOptions | null;
 }) {
@@ -72,7 +74,7 @@ export function StageEncounter({ draft, list, options, ...editor }: StageEditorP
     </div>
     {encounter && <>
       <p class="small mono">{encounter.fieldData} · {encounter.zone}</p>
-      <ol class="ability-ops" data-stage-key="waveOrder">
+      <ul class="stage-wave-list" data-stage-key="waveOrder">
         {order.map((id, index) => <li key={id} data-stage-key={id}>
           <div class="header-actions">
             <strong>第 {index + 1} 波</strong><span class="mono muted">层 {id}</span>
@@ -87,11 +89,12 @@ export function StageEncounter({ draft, list, options, ...editor }: StageEditorP
           </Notice>}
           <ul class="small">{encounter.enemies.filter((item) => String(item.wave) === id).map((item) =>
             <li key={`${item.kind}:${item.mode}:${item.slot}`}>
-              {item.kind === "boss" ? "Boss" : "杂兵"} · {item.mode} / {item.slot} · <span class="mono">{item.code}</span> · Lv{item.level}
+              <span title={item.code}>{MODE_LABEL[item.mode]} · {item.kind === "boss" ? "首领" : "杂兵"} ·
+                {item.origin === "custom" ? "自定" : "原生"} · 槽 {item.slot} · Lv{item.level}</span>
             </li>)}</ul>
         </li>)}
         {donor && <li>新增波次 · <span class="mono">{donor}/{donorWave}</span></li>}
-      </ol>
+      </ul>
       <fieldset class="param-block"><legend>追加波次</legend><div class="param-fields">
         <StageText label="追加来源 field_data" field="append" value={donor} set={setDonor} list="stage-field-data" />
         <StageText label="追加来源波号" value={donorWave} set={setDonorWave} type="number" />
@@ -103,13 +106,13 @@ export function StageEncounter({ draft, list, options, ...editor }: StageEditorP
         {slotEdit && <div class="param-fields">
           <StageText label="投影后波号" value={wave} set={setWave} type="number" />
           <StageField label="阵容"><select value={mode} onChange={(e) => setMode(e.currentTarget.value)}>
-            <option value="single">单人 Boss</option><option value="multi">协力 Boss</option><option value="both">杂兵</option>
+            <option value="single">单人首领</option><option value="multi">协力首领</option><option value="both">杂兵</option>
           </select></StageField>
           <StageText label="槽号" value={slot} set={setSlot} type="number" />
           <label class="check"><input type="checkbox" checked={clear} onChange={(e) => setClear(e.currentTarget.checked)} />清空槽位</label>
           {!clear && <>
             <StageText label="原生敌档代码" value={enemy} set={setEnemy} />
-            {mode !== "both" && <StageField label="Boss 类型"><select value={kind} onChange={(e) => setKind(e.currentTarget.value)}>
+            {mode !== "both" && <StageField label="首领类型"><select value={kind} onChange={(e) => setKind(e.currentTarget.value)}>
               <option value="">沿用类型</option><option value="0">StandardBoss</option><option value="1">GeneralBoss</option>
             </select></StageField>}
             <StageText label="命名站位（可选）" value={position} set={setPosition} />

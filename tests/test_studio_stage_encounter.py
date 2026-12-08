@@ -132,7 +132,9 @@ def test_three_waves_reorder_delete_and_isolate_slots(base):
     selected = {(enemy["mode"], enemy["slot"]): enemy for enemy in view["enemies"] if enemy["wave"] == "0"}
     assert selected["single", 1]["code"] == "replacement"
     assert selected["multi", 1]["code"] == "coop"
+    assert selected["single", 1]["origin"] == selected["multi", 1]["origin"] == "native"
     minion = selected["both", 1]
+    assert minion["origin"] == "custom"
     assert (minion["element"], minion["position_name"], minion["spawn_interval"], minion["path"][1]) == (
         "4", "alt", "120", "90")
     assert state.table(s.ZAKO_VARIABLES)[minion["code"]]["90"] == {"speed": "7"}
