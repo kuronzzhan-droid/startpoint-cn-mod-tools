@@ -314,6 +314,7 @@ export interface LastSimulateEntry extends DevRunCandidateRef {
   draftName: string;
   questCategory: number;
   questId: number;
+  revision: number | null;
   clearRate: number | null;
   clearCount: number | null;
   seeds: number | null;
@@ -332,12 +333,13 @@ function readToken(): string {
   return document.querySelector<HTMLMetaElement>('meta[name="wf-studio-token"]')?.content ?? "";
 }
 
-async function postDevRun<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+async function postDevRun<T>(url: string, body: unknown, signal?: AbortSignal, keepalive = false): Promise<T> {
   const response = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-WF-Studio-Token": readToken() },
     body: JSON.stringify(body),
     signal,
+    keepalive,
   });
   const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
   if (!response.ok) {
@@ -356,9 +358,11 @@ export const devrunApi = {
     const suffix = qs.toString() ? "?" + qs.toString() : "";
     return get<DevRunPresets>("/api/devrun/presets" + suffix, signal);
   },
-  lastSimulate: (kind: DevRunKind, id: string, signal?: AbortSignal) =>
-    get<{ last: LastSimulateEntry | null }>(`/api/devrun/last-simulate?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, signal),
-  validate: (body: DevRunSubject & { allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
+  lastSimulate: (id: string, quest: DevRunQuestOption, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ kind: "boss", id, category: String(quest.quest_category), questId: String(quest.quest_id) });
+    return get<{ last: LastSimulateEntry | null }>("/api/devrun/last-simulate?" + query, signal);
+  },
+  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
     postDevRun<ValidationReport>("/api/devrun/validate", body, signal),
   exportDraft: (body: DevRunSubject, signal?: AbortSignal) =>
     postDevRun<DevRunExport>("/api/devrun/export", body, signal),
@@ -374,10 +378,10 @@ export const devrunApi = {
     baselineQuest?: BaselineQuest;
     requestId?: string;
   }, signal?: AbortSignal) => postDevRun<SimulationReport>("/api/devrun/simulate", body, signal),
-  battle: (body: DevRunSubject & { spec: DevBattleSpec }) =>
-    postDevRun<BattleJob>("/api/devrun/battle", body),
+  battle: (body: DevRunSubject & { spec: DevBattleSpec; requestId: string }, signal?: AbortSignal) =>
+    postDevRun<BattleJob>("/api/devrun/battle", body, signal),
   job: (id: string, signal?: AbortSignal) => get<BattleJob>(`/api/devrun/jobs/${encodeURIComponent(id)}`, signal),
-  cancel: (id: string) => postDevRun<{ ok: boolean; id: string; status: string }>(`/api/devrun/jobs/${encodeURIComponent(id)}/cancel`, {}),
+  cancel: (id: string) => postDevRun<{ ok: boolean; id: string; status: string }>(`/api/devrun/jobs/${encodeURIComponent(id)}/cancel`, {}, undefined, true),
 };
 
 // ---------------------------------------------------------------------------
@@ -428,6 +432,52 @@ export function bossQuestCategory(kind: string): number {
   if (kind === "advent" || kind === "advent_event") return 7;
   if (kind === "hard_multi") return 26;
   return 2; // boss_battle
+}
+
+export function questUnavailable(quest: DevRunQuestOption): string | null {
+  if (quest.kind === "hard_multi" || quest.quest_category === 26) return "共同决战暂不支持数值预演和游戏内试战";
+  return quest.quest_id > 0 && quest.quest_category > 0 ? null : "此关卡暂不支持数值预演和游戏内试战";
+}
+
+export function simulationErrors(report: SimulationReport): string[] {
+  return [report.runs, report.baseline_runs].flatMap((runs, index) => (runs ?? [])
+    .filter((run) => run.exception || run.outcome === "exception")
+    .map((run) => (index === 0 ? "改后" : "改前") + "种子 " + run.seed + " · "
+      + (run.exception || "执行异常").split(/\r?\n/)[0]));
+}
+
+export function clearedTimeMetric(report: SimulationReport) {
+  const current = report.summary.clearTimeClearedOnly?.mean;
+  const baseline = report.baseline_summary?.clearTimeClearedOnly?.mean;
+  return { current, delta: current != null && baseline != null ? current - baseline : null };
+}
+
+export function battleIsActive(job: BattleJob): boolean {
+  return job.status === "queued" || job.status === "starting" || job.status === "running";
+}
+
+function pausePoll(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(signal.reason); return; }
+    const stopped = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => { signal.removeEventListener("abort", stopped); resolve(); }, 800);
+    signal.addEventListener("abort", stopped, { once: true });
+  });
+}
+
+export async function followBattle(
+  created: BattleJob, signal: AbortSignal, publish: (job: BattleJob) => void,
+  read = devrunApi.job, pause = pausePoll,
+): Promise<void> {
+  let current = created;
+  while (!signal.aborted) {
+    if (current.id !== created.id) throw new Error("试战任务标识不匹配");
+    publish(current);
+    if (!battleIsActive(current)) return;
+    await pause(signal);
+    if (signal.aborted) return;
+    current = await read(created.id, signal);
+  }
 }
 
 export function bossQuestOption(item: { id: string; name: string; kind: string; selector?: string }): DevRunQuestOption {
@@ -616,10 +666,9 @@ export function aggregateByCharacter(
 }
 
 // ---------------------------------------------------------------------------
-// Recent quests & boss clear-rate cache (client-side)
+// Recent quests and notifications for the server-owned clear-rate cache
 
 const RECENT_QUESTS_KEY = "wf-studio-devrun-recent-quests-v1";
-const BOSS_CLEAR_RATE_KEY = "wf-studio-devrun-boss-clear-rate-v1";
 const clearRateListeners = new Set<(questId: string) => void>();
 
 export function readRecentQuests(): DevRunQuestOption[] {
@@ -627,7 +676,7 @@ export function readRecentQuests(): DevRunQuestOption[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(RECENT_QUESTS_KEY) || "[]");
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((q) => q && typeof q.quest_id === "number" && typeof q.name === "string").slice(0, 5);
+    return parsed.filter((q) => q && typeof q.quest_id === "number" && typeof q.name === "string" && !questUnavailable(q)).slice(0, 5);
   } catch {
     return [];
   }
@@ -645,27 +694,8 @@ export function pushRecentQuest(quest: DevRunQuestOption): DevRunQuestOption[] {
   return next;
 }
 
-export function saveBossClearRate(questKey: string, rate: number | null): void {
-  if (rate === null || !Number.isFinite(rate)) return;
-  if (typeof localStorage !== "undefined") {
-    try {
-      const map = JSON.parse(localStorage.getItem(BOSS_CLEAR_RATE_KEY) || "{}");
-      map[questKey] = { clearRate: rate, updatedAt: Date.now() };
-      localStorage.setItem(BOSS_CLEAR_RATE_KEY, JSON.stringify(map));
-    } catch { /* ignore */ }
-  }
-  clearRateListeners.forEach((fn) => fn(questKey));
-}
-
-export function readBossClearRate(questKey: string): number | null {
-  if (typeof localStorage === "undefined") return null;
-  try {
-    const map = JSON.parse(localStorage.getItem(BOSS_CLEAR_RATE_KEY) || "{}");
-    const entry = map[questKey];
-    return typeof entry?.clearRate === "number" ? entry.clearRate : null;
-  } catch {
-    return null;
-  }
+export function notifyBossSimulation(subjectId: string): void {
+  clearRateListeners.forEach((fn) => fn(subjectId));
 }
 
 export function onBossClearRateChange(listener: (questKey: string) => void): () => void {

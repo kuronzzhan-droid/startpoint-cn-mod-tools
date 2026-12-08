@@ -1,8 +1,9 @@
+import { BossTarget, enemyTargetKey } from "./devrunTargets";
 // BossDetail first tab「总览」: read-only vertical stage diagram + summary bar.
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { BehaviorDoc, BossDoc, BossEnemy, StageRead } from "../../bossApi";
 import {
-  devrunApi, formatNumberCompact, onBossClearRateChange, readBossClearRate,
+  bossQuestOption, devrunApi, formatNumberCompact, onBossClearRateChange,
 } from "../../devrunApi";
 import { ElementBadge, Notice } from "../common";
 import { ENEMY_ELEMENTS, present, questElement } from "./bossModel";
@@ -62,24 +63,27 @@ export function BossStageOverview({
   doc: BossDoc;
   questId: string;
   rev: string;
-  onJump: (tab: "encounter" | "params" | "terrain" | "behavior") => void;
+  onJump: (tab: "encounter" | "terrain" | "behavior", target: BossTarget) => void;
 }) {
   const isBothBoss = doc.routing.kind === "BothBoss";
   const behavior = useSection<BehaviorDoc>(questId, "behavior", rev, !isBothBoss);
-  const [clearRate, setClearRate] = useState<number | null>(() => readBossClearRate(questId));
-
+  const [clearRate, setClearRate] = useState<number | null>(null);
+  const quest = bossQuestOption(doc.quest);
   useEffect(() => {
-    setClearRate(readBossClearRate(questId));
-    devrunApi.lastSimulate("boss", questId).then(
-      (res) => {
-        if (typeof res.last?.clearRate === "number") setClearRate(res.last.clearRate);
-      },
-      () => {},
-    );
-    return onBossClearRateChange((changed) => {
-      if (changed === questId) setClearRate(readBossClearRate(questId));
-    });
-  }, [questId]);
+    let controller: AbortController | undefined;
+    setClearRate(null);
+    const refresh = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const signal = controller.signal;
+      devrunApi.lastSimulate(questId, quest, signal).then((res) => {
+        if (!signal.aborted) setClearRate(res.last?.clearRate ?? null);
+      }, () => {});
+    };
+    refresh();
+    const unsubscribe = onBossClearRateChange((changed) => { if (changed === questId) refresh(); });
+    return () => { controller?.abort(); unsubscribe(); };
+  }, [questId, quest.quest_category, quest.quest_id, rev]);
 
   const element = questElement(doc.quest.fields.recommended_element);
   const phases = useMemo(() => {
@@ -94,16 +98,13 @@ export function BossStageOverview({
       const wave = doc.terrain.waves[waveIdx];
       const enemies = doc.enemies.filter((e) => Number(e.wave) === waveIdx);
       const behEnemies = (behavior.data?.enemies ?? []).filter((e) => Number(e.wave) === waveIdx);
-      const moveNames = [...new Set(
-        behEnemies.flatMap((be) => [
-          ...(be.slots ?? []).map((s) => shortMoveName(s.program)),
-          ...(be.states ?? []).flatMap((st) => [
-            ...(st.dsl ?? []).map(shortMoveName),
-            ...(st.name ? [st.name] : []),
-          ]),
-        ]).filter(Boolean),
-      )].slice(0, 8);
-      return { waveIdx, wave, enemies, behEnemies, moveNames };
+      const moves = behEnemies.flatMap((be) => [...new Set([
+        ...(be.slots ?? []).map((slot) => shortMoveName(slot.program)),
+        ...(be.states ?? []).flatMap((state) => [
+          ...(state.dsl ?? []).map(shortMoveName), ...(state.name ? [state.name] : []),
+        ]),
+      ].filter(Boolean))].map((name) => ({ name, enemy: be.enemyCode }))).slice(0, 8);
+      return { waveIdx, wave, enemies, behEnemies, moves };
     });
   }, [doc, behavior.data]);
 
@@ -115,10 +116,10 @@ export function BossStageOverview({
 
       <div class="bso-summary" aria-label="关卡汇总">
         <div class="bso-stat">
-          <span class="bso-stat-label">{doc.total_hp === undefined ? "总 HP 系数" : "总 HP"}</span>
+          <span class="bso-stat-label">总 HP</span>
           <span class="bso-stat-val">
             {doc.total_hp !== undefined ? formatNumberCompact(doc.total_hp)
-              : present(doc.quest.fields.hp_boss) ? `×${doc.quest.fields.hp_boss}` : "—"}
+              : "未知"}
           </span>
         </div>
         <div class="bso-stat">
@@ -140,15 +141,20 @@ export function BossStageOverview({
       </div>
 
       <div class="bso-phases" aria-label="阶段结构图">
-        {phases.map(({ waveIdx, wave, enemies, behEnemies, moveNames }) => {
-          const gimmicks = wave
-            ? [...wave.position_names, ...(wave.objects ?? []).map((o) => o.name || o.type).filter(Boolean)]
-            : [];
-          const uniqueGimmicks = [...new Set(gimmicks)].slice(0, 8);
+        {phases.map(({ waveIdx, wave, enemies, behEnemies, moves }) => {
+          const waveKey = String(waveIdx);
+          const waveTarget = { kind: "wave", wave: waveKey } as const;
+          const positions = (wave?.position_names ?? []).map((name) => ({ name, kind: "position" as const, key: name }));
+          const objects = (wave?.objects ?? []).flatMap((object, index) => {
+            const name = object.name || object.type;
+            return name && !positions.some((position) => position.name === name)
+              ? [{ name, kind: "object" as const, key: String(index) }] : [];
+          });
+          const gimmicks = [...positions, ...objects].slice(0, 8);
           return (
             <article class="bso-phase-row" key={waveIdx}>
               <div class="bso-phase-col">
-                <button type="button" class="bso-cell-btn" onClick={() => onJump("params")}>
+                <button type="button" class="bso-cell-btn" onClick={() => onJump("encounter", waveTarget)}>
                   <span class="bso-phase-head">第 {waveIdx + 1} 阶段</span>
                   <span class="small mono muted">{wave ? `层 ${wave.name}` : `wave ${waveIdx}`}</span>
                   <span class="bso-trigger">{triggerSummary(waveIdx, behEnemies[0])}</span>
@@ -158,7 +164,7 @@ export function BossStageOverview({
               <div class="bso-phase-col">
                 <div class="bso-enemy-list">
                   {enemies.length === 0 ? (
-                    <button type="button" class="bso-cell-btn" onClick={() => onJump("encounter")}>
+                    <button type="button" class="bso-cell-btn" onClick={() => onJump("encounter", waveTarget)}>
                       <span class="small muted">本阶段无敌人槽位</span>
                     </button>
                   ) : enemies.map((e, i) => {
@@ -168,7 +174,7 @@ export function BossStageOverview({
                         type="button"
                         key={`${e.code}-${e.mode}-${e.slot}-${i}`}
                         class="bso-enemy-card"
-                        onClick={() => onJump("encounter")}
+                        onClick={() => onJump("encounter", { kind: "enemy", wave: e.wave, key: enemyTargetKey(e) })}
                         title="点击跳到「遭遇」页"
                       >
                         <ElementBadge element={el} />
@@ -189,33 +195,24 @@ export function BossStageOverview({
               </div>
 
               <div class="bso-phase-col">
-                <button
-                  type="button"
-                  class="bso-cell-btn"
-                  onClick={() => onJump("terrain")}
-                  title="点击跳到「地形」页"
-                >
+                <button type="button" class="bso-cell-btn" onClick={() => onJump("terrain", waveTarget)}>
                   <span class="small muted">地形 / 机关</span>
-                  <div class="bso-tags">
-                    {uniqueGimmicks.length ? uniqueGimmicks.map((g) => (
-                      <span class="bso-tag mono" key={g}>{g}</span>
-                    )) : <span class="small muted">{doc.terrain.missing ? "地形缺失" : "默认地形"}</span>}
-                  </div>
                 </button>
-
-                <button
-                  type="button"
-                  class="bso-cell-btn"
-                  onClick={() => onJump("behavior")}
-                  title="点击跳到「行为」页"
-                >
-                  <span class="small muted">Boss 行为</span>
-                  <div class="bso-tags">
-                    {moveNames.length ? moveNames.map((m) => (
-                      <span class="bso-tag mono" key={m}>{m}</span>
-                    )) : <span class="small muted">{behEnemies.length ? "查看状态机 →" : "无 Boss 行为"}</span>}
-                  </div>
-                </button>
+                <div class="bso-tags">
+                  {gimmicks.length ? gimmicks.map((item) => (
+                    <button type="button" class="bso-tag mono" key={item.kind + item.key}
+                      onClick={() => onJump("terrain", { kind: item.kind, wave: waveKey, key: item.key })}>{item.name}</button>
+                  )) : <span class="small muted">{doc.terrain.missing ? "地形缺失" : "默认地形"}</span>}
+                </div>
+                <button type="button" class="bso-cell-btn" onClick={() => onJump("behavior", {
+                  kind: "behavior", wave: waveKey, key: behEnemies[0]?.enemyCode,
+                })}><span class="small muted">Boss 行为</span></button>
+                <div class="bso-tags">
+                  {moves.length ? moves.map(({ name, enemy }) => (
+                    <button type="button" class="bso-tag mono" key={enemy + name}
+                      onClick={() => onJump("behavior", { kind: "behavior", wave: waveKey, key: enemy })}>{name}</button>
+                  )) : <span class="small muted">{behEnemies.length ? "查看状态机 →" : "无 Boss 行为"}</span>}
+                </div>
               </div>
             </article>
           );

@@ -23,7 +23,7 @@ def main():
         app.devrun.service = DevRunService(app, config_loader=lambda: case.cfg)
         _response(app, "POST", CREATE, {**IDENTITY, "inputs": case.data})
         with serve(app, port=port, static_root=root / "studio/dist") as server:
-            print(f"http://127.0.0.1:{server.server_port}", flush=True)
+            print(f"http://{server.server_address[0]}:{server.server_port}", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

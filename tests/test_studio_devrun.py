@@ -109,7 +109,7 @@ counter.write_text(str(count), encoding="utf-8")
 if {delay!r} > 0:
     time.sleep({delay!r})
 argv = sys.argv[1:]
-cmd = next(arg for arg in argv if arg in ("validate", "simulate"))
+cmd = next((arg for arg in argv if arg in ("validate", "simulate")), "")
 def opt(flag, default=None):
     return argv[argv.index(flag) + 1] if flag in argv else default
 dev_dir = opt("--dev-data-dir")
@@ -443,7 +443,7 @@ def test_missing_shared_launcher_fails_closed(tmp_path, monkeypatch):
     assert service.status()["player"]["reason"] == "devrun_gate_unavailable"
     response = app.dispatch("POST", "/api/devrun/battle", {},
                             {"kind": "character", "id": "111003", "spec": _BATTLE_SPEC})
-    assert response.status == 400 and json.loads(response.body)["code"] == "devrun_gate_unavailable"
+    assert response.status == 503 and json.loads(response.body)["code"] == "devrun_gate_unavailable"
     assert not service.config().dev_root.exists() and not (ws / "player-popen.log").exists()
 
 

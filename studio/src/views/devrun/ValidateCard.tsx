@@ -17,7 +17,9 @@ export function useDevRunValidation(
   const [state, setState] = useState<"idle" | "running" | "ok" | "error">("idle");
   const [checked, setChecked] = useState<{ key: string; report: ValidationReport } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const key = JSON.stringify([kind, subjectId, draftRevision, draftHash]);
+  const key = JSON.stringify([kind, subjectId, draftRevision, candidate.revision, candidate.draftHash]);
+  const candidateRef = useRef(candidate);
+  candidateRef.current = candidate;
   const report = checked?.key === key ? checked.report : null;
   const currentKey = useRef(key);
   currentKey.current = key;
@@ -37,7 +39,7 @@ export function useDevRunValidation(
     try {
       const res = await devrunApi.validate({ kind, id: subjectId, ...candidateRef.current, allTables, force },
         controller.signal);
-      if (seq !== seqRef.current || key !== currentKey.current) return;
+      if (seq !== seqRef.current || key !== currentKey.current || controller.signal.aborted) return;
       setChecked({ key, report: res });
       setState(res.ok && res.issues.length === 0 ? "ok" : "error");
       return res;
@@ -83,7 +85,7 @@ export function ValidateCard({ validation, status, onLocateIssue, fullCheck = tr
   fullCheck?: boolean;
   checkedLabel?: string;
   status: DevRunStatus | null;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const { state, report, errorMsg, runValidate } = validation;
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
@@ -156,8 +158,8 @@ export function ValidateCard({ validation, status, onLocateIssue, fullCheck = tr
                 <button
                   type="button"
                   class="devrun-issue-btn"
-                  onClick={() => {
-                    const jumped = onLocateIssue ? onLocateIssue(issue) : false;
+                  onClick={async () => {
+                    const jumped = onLocateIssue ? await onLocateIssue(issue) : false;
                     if (!jumped) {
                       setExpanded((prev) => ({ ...prev, [idx]: !prev[idx] }));
                     }

@@ -1,4 +1,5 @@
 """Isolated stand-in for the shared gate. Its Player is an ordinary Python script."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -78,6 +79,10 @@ def _acquire(label):
 def wait(label, *, player=False):
     assert player
     (WS / "resource-checked").touch()
+    resource_command = WS / "resource-command.json"
+    if resource_command.is_file():
+        code = json.loads(resource_command.read_text(encoding="utf-8"))
+        subprocess.run([sys.executable, "-B", "-c", code], check=True)
     while (WS / "block-resource").exists():
         time.sleep(0.02)
 
@@ -86,14 +91,14 @@ def no_focus_kwargs():
     return {"startupinfo": "fake non-activating window options"}
 
 
-def _Orig(command, *, startupinfo, cwd, stdin):
+def _Orig(command, *, startupinfo, cwd, stdin, stdout=None, stderr=None):
     assert startupinfo == no_focus_kwargs()["startupinfo"]
     assert (WS / "resource-checked").exists() and list(WS.glob("gate-slot-*"))
     with (WS / "player-popen.log").open("a") as log:
         log.write(f"{startupinfo}\n")
     if (WS / "fail-spawn").exists():
         raise OSError("fake Player creation failed")
-    return subprocess.Popen([sys.executable, "-B", *command], cwd=cwd, stdin=stdin)
+    return subprocess.Popen([sys.executable, "-B", *command], cwd=cwd, stdin=stdin, stdout=stdout, stderr=stderr)
 
 
 def _hold(fd, slot, proc, label):

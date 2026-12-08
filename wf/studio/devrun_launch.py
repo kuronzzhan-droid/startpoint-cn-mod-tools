@@ -9,11 +9,13 @@ import sys
 import time
 
 from .devrun_launcher import load_gate
+from .devrun_process import Cancelled, ProcessTree
 
 
 class UnityGateAdapter:
-    def __init__(self, *, gate_path: Path | None):
+    def __init__(self, gate_path: Path | None, *, startup_timeout=900):
         self.gate_path = gate_path
+        self.startup_timeout = startup_timeout
 
     @property
     def configured(self) -> bool:
@@ -23,10 +25,17 @@ class UnityGateAdapter:
                     and (path.parent / "tools" / "pc_test_launch.py").is_file())
 
     def inspect(self, counts=None):
-        if not self.configured:
-            return {"slots": None, "busy": None, "holders": [], "available": False,
-                    "message": "未找到项目的 Unity 统一启动入口"}
-        gate = load_gate(self.gate_path)
+        try:
+            if not self.configured:
+                raise ValueError("未找到项目的 Unity 统一启动入口")
+            gate = load_gate(self.gate_path)
+            required = ("_cap", "_gpu_slot", "_acquire", "_real_count", "wait", "wait_175", "no_focus_kwargs")
+            if gate.WS != self.gate_path.resolve().parent or any(
+                    not callable(getattr(gate, method, None)) for method in required):
+                raise ValueError("共享 Unity 闸接口不可用")
+        except Exception as exc:
+            return {"slots": None, "busy": None, "holders": [], "available": False, "configured": False,
+                    "message": str(exc)}
         holders = []
         for index in range(gate.SLOTS):
             path = gate.WS / f"gate-slot-{index}"
@@ -40,59 +49,71 @@ class UnityGateAdapter:
             slots = counts.get("slots", slots)
             busy = max(busy, counts.get("busy", 0))
         return {"slots": slots, "busy": busy, "holders": holders, "available": busy < slots,
-                "priorityActive": (gate.WS / "gate-c33d-priority").exists(),
+                "configured": True, "priorityActive": (gate.WS / "gate-c33d-priority").exists(),
                 "message": (f"Unity/Player 已占 {busy}/{slots}，等待中" if busy >= slots
                             else "等待 Unity 统一闸放行")}
 
-    def run(self, command, job_dir, cancel, verify, progress, *, poll_interval):
+    def run(self, command, job_dir, cancel, verify, progress, *, poll_interval, battle_timeout):
         if not self.configured:
             raise RuntimeError("未找到项目的 Unity 统一启动入口")
         if cancel.is_set():
-            return None, ""
+            raise Cancelled()
         state_path = job_dir / "launcher-status.json"
         env = dict(os.environ, PYTHONUTF8="1")
         for name in ("WF_NO_UNITY_GATE", "WF_GATE_SLOT_HELD", "WF_GATE_TICKET_TS"):
             env.pop(name, None)
+        cmd = [sys.executable, "-B", str(Path(__file__).with_name("devrun_launcher.py")),
+               str(self.gate_path), str(state_path), *command]
         with (job_dir / "launcher.log").open("w+b") as log:
-            proc = subprocess.Popen(
-                [sys.executable, "-B", str(Path(__file__).with_name("devrun_launcher.py")),
-                 str(self.gate_path), str(state_path), *command],
-                stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, env=env, bufsize=0,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
             last_state = {}
+            startup = running = None
+            approved = False
             try:
-                while not cancel.is_set() and proc.poll() is None:
-                    state = _read_state(state_path)
-                    if state and state != last_state:
-                        progress(state["stage"], self.inspect(state))
-                        last_state = state
-                        if state["stage"] == "starting":
-                            verify()
-                            if not cancel.is_set():
-                                proc.stdin.write(b"g")
-                    cancel.wait(poll_interval)
+                with ProcessTree(cmd, control_pipe=True, stdout=log, stderr=subprocess.STDOUT, env=env) as tree:
+                    while tree.proc.poll() is None:
+                        if cancel.is_set():
+                            raise Cancelled()
+                        now = time.monotonic()
+                        state = _read_state(state_path)
+                        if state and state != last_state:
+                            last_state = state
+                            stage = state["stage"]
+                            if state.get("acquired") and startup is None:
+                                startup = now
+                            if stage == "running" and running is None:
+                                running = now
+                            progress(stage, self.inspect(state))
+                            if stage == "starting" and not approved:
+                                verify()
+                                if cancel.is_set():
+                                    raise Cancelled()
+                                tree.proc.stdin.write(b"g")
+                                tree.proc.stdin.flush()
+                                approved = True
+                        if running is not None and now - running >= battle_timeout:
+                            raise subprocess.TimeoutExpired("Player", battle_timeout)
+                        if running is None and startup is not None and now - startup >= self.startup_timeout:
+                            raise subprocess.TimeoutExpired("unity_gate", self.startup_timeout)
+                        cancel.wait(poll_interval)
+                    code = tree.proc.returncode
             finally:
-                proc.stdin.close()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-                self._reap_launcher(proc.pid, _read_state(state_path).get("pid"))
+                self._release_launcher((_read_state(state_path) or last_state).get("launcherPid"))
             log.seek(max(0, log.seek(0, os.SEEK_END) - 4096))
-            return proc.returncode, log.read().decode("utf-8", errors="replace").strip()
+            detail = log.read().decode("utf-8", errors="replace").strip()
+            return code, detail
 
-    def _reap_launcher(self, launcher_pid, player_pid):
+    def _release_launcher(self, launcher_pid):
+        if launcher_pid is None:
+            return
         gate = load_gate(self.gate_path)
-        # On Windows the job closes when the launcher exits. Give its Player time to exit
-        # before the shared reaper inspects the PID. A live Player remains counted by the gate.
-        deadline = time.monotonic() + 5
-        while player_pid is not None and gate._alive(player_pid) and time.monotonic() < deadline:
-            time.sleep(0.05)
-        gate._reap()
-        # The shared gate normally removes its ticket in _acquire's finally. If the
-        # launcher was cancelled mid-wait, only remove the dead launcher's own ticket.
+        owner = [str(launcher_pid).encode(), b"pc_test_launch"]
+        for slot in gate.WS.glob("gate-slot-*"):
+            try:
+                record = slot.read_bytes()
+                if record.split(maxsplit=2)[:2] == owner and slot.read_bytes() == record:
+                    slot.unlink()
+            except FileNotFoundError:
+                pass
         for ticket in gate.QUEUE.glob(f"*-{launcher_pid}"):
             ticket.unlink(missing_ok=True)
 

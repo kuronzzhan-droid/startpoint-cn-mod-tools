@@ -56,7 +56,7 @@ export function href(route: Route): string {
       + (route.sub ? "/" + encodeURIComponent(route.sub) : "") : "");
     return "#/content/boss";
   }
-  const tail = (r: { tab?: string; sub?: string }) => (r.tab ? "/" + r.tab + (r.sub ? "/" + r.sub : "") : "");
+  const tail = (r: { tab?: string; sub?: string }) => (r.tab ? "/" + r.tab + (r.sub ? "/" + encodeURIComponent(r.sub) : "") : "");
   if (route.shop === "scratch") return "#/scratch" + (route.id ? "/" + route.id + tail(route) : "");
   if (route.shop === "weapons") return "#/content/weapons" + (route.id ? "/" + encodeURIComponent(route.id) + tail(route) : "");
   if (route.create) return "#/content/characters/create" + (route.id ? "/" + encodeURIComponent(route.id) + tail(route) : "");

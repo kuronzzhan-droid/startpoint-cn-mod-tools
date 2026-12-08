@@ -35,7 +35,7 @@ export function DevRunDockFrame({ inDrawer, children }: { inDrawer?: boolean; ch
 export function DevRunDock({
   kind,
   subjectId,
-  draftListenKey,
+  validation,
   draftRevision,
   characterId,
   element,
@@ -49,7 +49,7 @@ export function DevRunDock({
 }: {
   kind: DevRunKind;
   subjectId: string;
-  draftListenKey: string;
+  validation: ReturnType<typeof useDevRunValidation>;
   draftRevision: string;
   characterId?: string;
   element?: string | null;
@@ -59,7 +59,7 @@ export function DevRunDock({
   bindStageEntry?: boolean;
   inDrawer?: boolean;
   formalCharacter?: boolean;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
@@ -72,7 +72,6 @@ export function DevRunDock({
     draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined,
     baseSnapshotSha256: loadedPresetKey === presetKey ? presets?.baseSnapshotSha256 : undefined,
   };
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision, presetCandidate);
   const candidate = bindStageEntry ? {
     revision, draftHash: validation.report?.draftHash, baseSnapshotSha256: validation.report?.baseSnapshotSha256,
   } : presetCandidate;

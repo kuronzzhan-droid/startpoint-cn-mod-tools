@@ -19,10 +19,6 @@ def load_gate(path):
 
 
 def launch(gate_path, state_path, args):
-    if os.name == "nt":
-        from devrun_winjob import contain_current_process
-        contain_current_process()
-
     approved = threading.Event()
 
     def read_control():
@@ -41,7 +37,7 @@ def launch(gate_path, state_path, args):
     player = None
     slot = None
     resource_ready = False
-    state = {"stage": "queued"}
+    state = {"stage": "queued", "launcherPid": os.getpid()}
 
     def publish(**updates):
         state.update(updates)
@@ -71,6 +67,7 @@ def launch(gate_path, state_path, args):
     def record_acquire(label):
         nonlocal slot
         fd, slot = original_acquire(label)
+        publish(acquired=True)
         return fd, slot
 
     def record_wait(label, *, player=False):
@@ -92,10 +89,18 @@ def launch(gate_path, state_path, args):
         publish(stage="starting")
         approved.wait()
         kwargs.setdefault("stdin", subprocess.DEVNULL)
-        player = original_popen(command, *positionals, **kwargs)
+        with (state_path.parent / "console.log").open("wb") as output:
+            player = original_popen(command, *positionals, stdout=output, stderr=subprocess.STDOUT, **kwargs)
         publish(stage="running", pid=player.pid)
         return player
 
+    def hold(fd, path, proc, label):
+        # Keep the launcher's ownership record until Studio has joined its entire tree.
+        if fd is not None:
+            os.close(fd)
+
+    publish()
+    gate._hold = hold
     gate._cap = report_cap
     gate._real_count = report_count
     gate._acquire = record_acquire
