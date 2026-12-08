@@ -133,7 +133,7 @@ function App() {
       <div class="layout">
         <main class="main">
           {route.work === "corridor" ? (
-            <Corridor key={route.page ?? "overview"} page={route.page ?? "overview"} id={route.id} />
+            <Corridor page={route.page ?? "overview"} id={route.id} />
           ) : route.work === "opening" ? (
             <OpeningConsole />
           ) : route.work === "patches" ? (

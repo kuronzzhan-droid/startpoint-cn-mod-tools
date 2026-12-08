@@ -162,6 +162,9 @@ export type ExportDestination = "overlay" | "full" | "server";
 export type ExportFlag = "certificate" | "battle";
 
 export interface DevRunExport extends DevRunCandidateRef {
+  status?: "ready" | "blocked";
+  blockers?: { code: string; pointer: string; message?: string }[];
+  warnings?: string[];
   exportId: string;
   output: string;
   files: {

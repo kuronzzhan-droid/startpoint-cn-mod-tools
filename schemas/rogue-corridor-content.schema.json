@@ -868,7 +868,7 @@
           "minLength": 1
         }
       },
-      "additionalProperties": false,
+      "additionalProperties": true,
       "required": [
         "relic_id",
         "name",
@@ -1281,7 +1281,7 @@
           "maxItems": 8
         }
       },
-      "additionalProperties": false,
+      "additionalProperties": true,
       "required": [
         "label",
         "label_key",
@@ -1321,7 +1321,7 @@
           "maxItems": 12
         }
       },
-      "additionalProperties": false,
+      "additionalProperties": true,
       "required": [
         "event_id",
         "title",
@@ -2860,6 +2860,10 @@
         },
         "pool_overlay": {
           "$ref": "#/$defs/poolOverlay"
+        },
+        "effective_inputs": {
+          "type": "object",
+          "description": "按审定目标文件角色保存解析后的 JSON，保留未知数据，不改写原输入。"
         }
       },
       "additionalProperties": false,
@@ -3292,6 +3296,15 @@
           },
           "additionalProperties": false
         },
+        "event_option_refs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "uniqueItems": true
+          }
+        },
         "event_option_ids": {
           "type": "object",
           "patternProperties": {
@@ -3479,6 +3492,9 @@
         },
         "import_label": {
           "type": "string"
+        },
+        "rule_target": {
+          "$ref": "#/$defs/ruleTargetPin"
         }
       },
       "additionalProperties": false,
@@ -3492,6 +3508,58 @@
         "runtime_host_event_id",
         "encounter_source_event_id"
       ]
+    },
+    "shaMap": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
+    "ruleTargetMetadata": {
+      "type": "object",
+      "required": ["schema_version", "rules_id", "content_version", "profile", "compiler_version", "data_files", "consumers"],
+      "properties": {
+        "schema_version": {"const": 1},
+        "rules_id": {"$ref": "#/$defs/sha256"},
+        "content_version": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
+        "profile": {"type": "string", "minLength": 1},
+        "compiler_version": {"type": "string", "minLength": 1},
+        "data_files": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "consumers": {
+          "type": "object",
+          "propertyNames": {"enum": ["node", "solo_vm", "room_vm", "client"]},
+          "additionalProperties": {"$ref": "#/$defs/ruleTargetConsumer"}
+        }
+      }
+    },
+    "ruleTargetConsumer": {
+      "type": "object",
+      "required": ["package_id", "package_sha256", "rules_id", "flags", "capabilities", "verified_fields"],
+      "properties": {
+        "package_id": {"type": "string", "minLength": 1},
+        "package_sha256": {"$ref": "#/$defs/sha256"},
+        "rules_id": {"$ref": "#/$defs/sha256"},
+        "flags": {"type": "object", "additionalProperties": {"type": ["boolean", "string"]}},
+        "capabilities": {"$ref": "#/$defs/uniqueStrings"},
+        "verified_fields": {"$ref": "#/$defs/uniqueStrings"}
+      }
+    },
+    "uniqueStrings": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "ruleTargetPin": {
+      "$ref": "#/$defs/ruleTargetMetadata",
+      "required": ["identity", "source_js_sha256", "effective_data_sha256"],
+      "properties": {
+        "identity": {"$ref": "#/$defs/sha256"},
+        "source_js_sha256": {"$ref": "#/$defs/shaMap"},
+        "effective_data_sha256": {"$ref": "#/$defs/shaMap"}
+      }
     },
     "poolOverlay": {
       "type": "object",

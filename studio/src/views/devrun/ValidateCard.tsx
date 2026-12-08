@@ -78,8 +78,10 @@ export function useDevRunValidation(
   return { state, report, errorMsg, runValidate };
 }
 
-export function ValidateCard({ validation, status, onLocateIssue }: {
+export function ValidateCard({ validation, status, onLocateIssue, fullCheck = true, checkedLabel }: {
   validation: ReturnType<typeof useDevRunValidation>;
+  fullCheck?: boolean;
+  checkedLabel?: string;
   status: DevRunStatus | null;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
 }) {
@@ -120,7 +122,7 @@ export function ValidateCard({ validation, status, onLocateIssue }: {
         >
           检查
         </button>
-        <button
+        {fullCheck && <button
           type="button"
           class="devrun-text-btn"
           disabled={!wfAvailable || state === "running"}
@@ -128,7 +130,7 @@ export function ValidateCard({ validation, status, onLocateIssue }: {
           title="执行 wfcheck --all-tables（全量主表检查）"
         >
           全表检查
-        </button>
+        </button>}
       </header>
 
       {!wfAvailable && status?.wfcheck.error ? (
@@ -139,7 +141,7 @@ export function ValidateCard({ validation, status, onLocateIssue }: {
 
       {state === "ok" && report ? (
         <p class="small muted" style={{ margin: 0 }}>
-          已查 {report.summary.tables_checked} 表 · {report.summary.rows_checked} 行
+          {checkedLabel ?? `已查 ${report.summary.tables_checked} 表 · ${report.summary.rows_checked} 行`}
           {report.cached ? "（缓存）" : ""}
         </p>
       ) : null}

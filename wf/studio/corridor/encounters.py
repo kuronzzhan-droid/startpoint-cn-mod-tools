@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 
 from .effects import ELEMENTS, ELEMENT_NAMES
+from . import themes
 
 ELEMENT_CHARS = {"火": 1, "水": 2, "雷": 3, "风": 4, "光": 5, "暗": 6}
 RATES = {"减半": 0.5, "降至1/10": 0.1, "降至1%": 0.01}
@@ -56,6 +57,16 @@ def host_encounters(pool: dict) -> list[dict]:
                     "element_damage": dmg["rates"], "damage_issues": dmg["issues"],
                     "source_quest_id": e.get("source_quest_id")})
     return out
+
+
+def theme_encounters(inputs: dict, *, run: dict | None = None) -> dict:
+    if not isinstance(inputs, dict):
+        raise ValueError("sr005")
+    for document, key, kind in (("themes", "themes", list), ("catalog", "sources", dict)):
+        value = inputs.get(document)
+        if not isinstance(value, dict) or not isinstance(value.get(key), kind):
+            raise ValueError(f"sr005/{document}/{key}")
+    return themes.project(inputs, run=run)
 
 
 def acts_view(rules: dict, pool: dict) -> dict:

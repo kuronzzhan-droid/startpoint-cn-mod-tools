@@ -23,7 +23,7 @@ from .drafts import DraftError
 from .rehearsal_server import key_diff
 
 EXPORT_ROOT = REPOSITORY / "work/studio-exports"
-EXPORT_NAME = re.compile(r"[a-z][a-z0-9_-]*-[A-Za-z0-9._-]+-\d{8}-\d{6}-\d{6}(?:-[0-9a-f]{12})?")
+EXPORT_NAME = re.compile(r"[a-z][a-z0-9_-]*-[A-Za-z0-9._-]+-\d{8}-\d{6}-\d{6}(?:-[0-9a-f]{12})?|corridor-[0-9]+-[a-f0-9]{32}")
 TSV_HEADER = "#wf-client-data-overlay-v1\n#id\tversion\tlogical_path\tbase_sha256\tnew_sha256\tstore_key\tsource\n"
 LABELS = {"overlay": "客户端覆盖层", "full": "需整包", "server": "服务端"}
 WARNINGS = {"certificate": "证书表：需更新联机证书清单",

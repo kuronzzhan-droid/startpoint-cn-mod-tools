@@ -54,7 +54,7 @@ class StudioApp:
     """Request handlers bound to one :class:`StudioSource`."""
 
     def __init__(self, source: StudioSource, *, drafts=None, server_dir=None, default_provides=None,
-                 screenshot_dirs=None):
+                 screenshot_dirs=None, corridor_battle=None):
         from .device_result import Screenshots, configured_screenshot_dirs
         self.source = source
         self.server_dir = server_dir
@@ -158,7 +158,7 @@ class StudioApp:
         self.skill_templates = SkillTemplateRoutes(self, server_dir)
         self.routes.extend(self.skill_templates.routes())
         from .corridor.routes import CorridorRoutes
-        self.corridor = CorridorRoutes(self)
+        self.corridor = CorridorRoutes(self, battle=corridor_battle)
         self.routes.extend(self.corridor.routes())
         from .devrun_routes import DevRunRoutes
         self.devrun = DevRunRoutes(self)
