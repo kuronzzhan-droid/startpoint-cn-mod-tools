@@ -6,7 +6,7 @@ import {
   aggregateBreakdown, aggregateByCharacter, bossQuestOption, DEFAULT_PRACTICE_QUEST, devrunApi,
   DevBattlePartySpec, DevBattleSpec, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
   formatDelta, formatNumberCompact, formatSecondsMs, pushRecentQuest, readRecentQuests,
-  saveBossClearRate, SimulationReport,
+  clearedTimeMetric, notifyBossSimulation, questUnavailable, simulationErrors, SimulationReport,
 } from "../../devrunApi";
 import { Avatar } from "../common";
 import { TeamEditorModal } from "./TeamEditorModal";
@@ -57,11 +57,9 @@ export function SimulateCard({
   const [chars, setChars] = useState<CharacterSummary[]>([]);
 
   const [running, setRunning] = useState(false);
-  const [seedStep, setSeedStep] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<SimulationReport | null>(null);
 
-  const cacheRef = useRef<Map<string, SimulationReport>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef<string | null>(null);
 
@@ -72,20 +70,27 @@ export function SimulateCard({
     api.characters().then((r) => setChars(r.characters), () => setChars([]));
   }, [kind]);
 
+  const stop = () => {
+    const request = reqIdRef.current;
+    reqIdRef.current = null;
+    abortRef.current?.abort();
+    if (request) devrunApi.cancel(request).catch(() => {});
+  };
+
   useEffect(() => {
     setReport(null);
     setErrorMsg(null);
-  }, [kind, subjectId]);
-
-  // Estimate seed progress indicator while wfcheck simulate runs in-process.
-  useEffect(() => {
-    if (!running) { setSeedStep(1); return; }
-    setSeedStep(1);
-    const interval = setInterval(() => {
-      setSeedStep((s) => (s < seeds ? s + 1 : s));
-    }, 2200);
-    return () => clearInterval(interval);
-  }, [running, seeds]);
+    setRunning(false);
+    const pageHidden = () => {
+      stop();
+      setRunning(false);
+    };
+    window.addEventListener("pagehide", pageHidden);
+    return () => {
+      window.removeEventListener("pagehide", pageHidden);
+      stop();
+    };
+  }, [kind, subjectId, draftRevision]);
 
   const charById = useMemo(() => new Map(chars.map((c) => [c.id, c])), [chars]);
 
@@ -117,8 +122,9 @@ export function SimulateCard({
   const questKey = (q: DevRunQuestOption) => `${q.quest_category}:${q.quest_id}`;
   const wfAvailable = status ? status.wfcheck.available : true;
 
+  const unavailable = questUnavailable(selectedQuest);
   const runSimulate = () => {
-    if (!party) return;
+    if (!party || !wfAvailable || unavailable || reqIdRef.current) return;
     const spec: DevBattleSpec = {
       quest_category: selectedQuest.quest_category,
       quest_id: selectedQuest.quest_id,
@@ -127,21 +133,12 @@ export function SimulateCard({
       skill_demo: false,
       time_limit_sec: Math.max(10, Number(timeLimitSec) || 180),
     };
-    const cacheKey = JSON.stringify({ kind, subjectId, draftRevision, spec, seeds });
-    const cached = cacheRef.current.get(cacheKey);
-    if (cached) {
-      setReport({ ...cached, cached: true });
-      setErrorMsg(null);
-      if (kind === "boss") saveBossClearRate(subjectId, cached.summary?.clearRate ?? null);
-      return;
-    }
-
-    abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    const requestId = "sim-" + Math.random().toString(16).slice(2, 10);
+    const requestId = "sim-" + crypto.randomUUID();
     reqIdRef.current = requestId;
     setRunning(true);
+    setReport(null);
     setErrorMsg(null);
 
     if (kind === "character") {
@@ -154,15 +151,14 @@ export function SimulateCard({
     ).then(
       (res) => {
         if (reqIdRef.current !== requestId) return;
-        cacheRef.current.set(cacheKey, res);
+        reqIdRef.current = null;
         setReport(res);
         setRunning(false);
-        if (kind === "boss") {
-          saveBossClearRate(subjectId, res.summary?.clearRate ?? null);
-        }
+        if (kind === "boss" && res.ok) notifyBossSimulation(subjectId);
       },
       (err: Error) => {
         if (reqIdRef.current !== requestId) return;
+        reqIdRef.current = null;
         setRunning(false);
         if (err.name !== "AbortError") setErrorMsg(err.message);
       },
@@ -170,9 +166,7 @@ export function SimulateCard({
   };
 
   const cancelSimulate = () => {
-    const rid = reqIdRef.current;
-    abortRef.current?.abort();
-    if (rid) devrunApi.cancel(rid).catch(() => {});
+    stop();
     setRunning(false);
   };
 
@@ -182,6 +176,7 @@ export function SimulateCard({
 
   const cmp = report?.comparison;
   const sum = report?.summary;
+  const runErrors = report ? simulationErrors(report) : [];
 
   return (
     <section class="devrun-card" aria-label="数值预演">
@@ -315,7 +310,7 @@ export function SimulateCard({
           <button
             type="button"
             class="primary"
-            disabled={!wfAvailable || !party}
+            disabled={!wfAvailable || !party || !!unavailable}
             onClick={runSimulate}
           >
             预演
@@ -323,7 +318,7 @@ export function SimulateCard({
         ) : (
           <>
             <span class="devrun-chip running">
-              <span class="loading-ring" aria-hidden="true" /> 第 {seedStep}/{seeds} 种子
+              <span class="loading-ring" aria-hidden="true" /> 运行中
             </span>
             <button type="button" onClick={cancelSimulate}>取消</button>
           </>
@@ -331,6 +326,9 @@ export function SimulateCard({
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
+      {unavailable ? <p class="small muted">{unavailable}</p> : null}
+      {runErrors.length ? <ul class="small error-text">{runErrors.map((message, index) =>
+        <li key={index}>{message}</li>)}</ul> : null}
       {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
 
       {report && sum ? (
@@ -347,11 +345,12 @@ export function SimulateCard({
               );
             })()}
             {(() => {
-              const d = formatDelta(cmp?.clearTimeMeanDelta, { kind: "ms", lowerIsBetter: true });
+              const metric = clearedTimeMetric(report);
+              const d = formatDelta(metric.delta, { kind: "ms", lowerIsBetter: true });
               return (
                 <div class="devrun-metric">
                   <span class="devrun-metric-label">平均通关时间</span>
-                  <span class="devrun-metric-val">{formatSecondsMs(sum.clearTime?.mean)}</span>
+                  <span class="devrun-metric-val">{formatSecondsMs(metric.current)}</span>
                   <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
                 </div>
               );

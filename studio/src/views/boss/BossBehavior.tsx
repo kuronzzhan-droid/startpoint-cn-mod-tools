@@ -1,3 +1,4 @@
+import type { BossTarget } from "./devrunTargets";
 // 行为：GeneralBoss 的 routine / marker 出招槽与 StandardBoss 的 esdl 状态机（只读视图）；
 // 开放换招（同首领 / 跨首领借招）、招式伤害倍率、GeneralBoss 与 StandardBoss 的状态间隔和试炼阈值。
 // 每个出招都有「预览」：优先用后端 /api/boss/<quest>/timeline-summary，没有就按出招的 DSL 路径调 /api/studio/timeline。
@@ -73,14 +74,20 @@ function editable(enemy: BehaviorEnemy, s: BehaviorState): { interval: "ok" | "n
   return { interval: frames !== undefined ? "ok" : "no", trial: trialOk, frames, threshold };
 }
 
-export function BossBehavior({ doc, questId, rev, onPreview, onWritten }: {
-  doc: BossDoc; questId: string; rev: string; onPreview: (s: PreviewState) => void; onWritten: () => void;
+export function BossBehavior({ doc, questId, rev, target, onPreview, onWritten }: {
+  doc: BossDoc; questId: string; rev: string; target?: BossTarget; onPreview: (s: PreviewState) => void; onWritten: () => void;
 }) {
   const behavior = useSection<BehaviorDoc>(questId, "behavior", rev);
   const [enemyIndex, setEnemyIndex] = useState(0);
   const [edit, setEdit] = useState<Edit>(null);
   const [move, setMove] = useState<MoveRef | null>(null);
   useEffect(() => { setEdit(null); }, [rev]);
+  useEffect(() => {
+    if (target?.kind !== "behavior") return;
+    const index = behavior.data?.enemies.findIndex((enemy) =>
+      enemy.wave === target.wave && (!target.key || enemy.enemyCode === target.key)) ?? -1;
+    if (index >= 0) { setEnemyIndex(index); setEdit(null); }
+  }, [behavior.data, target?.kind, target?.wave, target?.key]);
   if (doc.routing.kind === "BothBoss") return <Notice kind="warn">五重入口（BothBoss）只读：行为在隐藏关里。</Notice>;
   if (behavior.error) return <Notice kind="error">读取行为失败：{behavior.error}</Notice>;
   if (!behavior.data) return <div class="loading">正在解码 boss 行为（esdl / routine）……</div>;

@@ -1,8 +1,9 @@
+import { useDevRunValidation } from "./devrun/ValidateCard";
 import { lazyView } from "../lazyView";
 import { Loading } from "./Loading";
 import { TranslationBadge } from "./TranslationBadge";
 import { useEffect, useState } from "preact/hooks";
-import { AbilityGroup, AbilityRow, api, CharacterDetail, ColumnLabel, onDraftChange } from "../api";
+import { ability as textApi, AbilityGroup, AbilityRow, api, CharacterDetail, ColumnLabel, onDraftChange } from "../api";
 import { parseIssueRowKey, ValidationIssue } from "../devrunApi";
 import { href, Route } from "../router";
 import { Avatar, Drawer, ElementBadge, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
@@ -112,6 +113,8 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
     return () => { active = false; controller?.abort(); unsubscribe(); };
   }, [id]);
 
+  const validation = useDevRunValidation("character", id, id);
+
   if (error) return <section class="page"><BackLink /><Notice kind="error">读取角色失败：{error}</Notice></section>;
   if (!detail) return <section class="page"><BackLink /><Loading label={`正在读取角色 ${id}……`} /></section>;
 
@@ -122,7 +125,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
   const closeDrawer = () => { location.hash = href(link(group, groupSub)); };
   const draftRevision = draft.view?.changeset ? `${draft.view.changeset.revision}-${draft.view.changeset.updatedAt}` : "base";
 
-  const locateIssue = (issue: ValidationIssue): boolean => {
+  const locateIssue = (issue: ValidationIssue) => {
     const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
     const parsed = parseIssueRowKey(issue.row_key || "");
     const seq = Date.now();
@@ -152,10 +155,15 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
       if (narrowDock) setDevrunOpen(false);
       return true;
     }
-    if (tbl === "custom_ability_string" || tbl === "character_text") {
-      location.hash = href(link("text"));
-      if (narrowDock) setDevrunOpen(false);
-      return true;
+    if (tbl === "custom_ability_string" && parsed.key) {
+      const sourceHash = location.hash;
+      return textApi.text(detail.id).then((panel) => {
+        if (location.hash !== sourceHash) return false;
+        if (!panel.fields.some((field) => field.surface === tbl && field.key === parsed.key)) return false;
+        location.hash = href(link("text", parsed.key));
+        if (narrowDock) setDevrunOpen(false);
+        return true;
+      }, () => false);
     }
     return false;
   };
@@ -216,7 +224,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
             <SkillGroupPage detail={detail} sub={groupSub} link={(s) => link("skill", s)}
               onText={() => { location.hash = href(link("text")); }} />
           ) : group === "text" ? (
-            <TextTab characterId={detail.id} />
+            <TextTab characterId={detail.id} focusKey={groupSub} />
           ) : group === "portrait" ? (
             <PortraitEditor characterId={detail.id} />
           ) : group === "pixel" ? (
@@ -236,7 +244,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
           <DevRunDock
             kind="character"
             subjectId={detail.id}
-            draftListenKey={detail.id}
+            validation={validation}
             draftRevision={draftRevision}
             characterId={detail.id}
             element={detail.element}
@@ -249,7 +257,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
           <DevRunDock
             kind="character"
             subjectId={detail.id}
-            draftListenKey={detail.id}
+            validation={validation}
             draftRevision={draftRevision}
             characterId={detail.id}
             element={detail.element}

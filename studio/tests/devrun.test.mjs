@@ -88,10 +88,122 @@ test("aggregateBreakdown and aggregateByCharacter compute shares and sorted char
   assert.equal(rows[1].deltaPct, 0);
 });
 
-test("bossQuestOption maps practice, boss_battle, and hard_multi to spec categories", () => {
+test("bossQuestOption maps supported engines and disables hard_multi", () => {
   assert.deepEqual(devrunApi.bossQuestOption({ id: "1", name: "木桩", kind: "practice" }), {
     quest_category: 15, quest_id: 1, name: "木桩", kind: "practice", selector: undefined,
   });
   assert.equal(devrunApi.bossQuestOption({ id: "2001001", name: "领主", kind: "boss_battle" }).quest_category, 2);
-  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 7);
+  const shared = devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" });
+  assert.equal(shared.quest_category, 0);
+  assert.match(devrunApi.questUnavailable(shared), /共同决战暂不支持/);
+  assert.equal(devrunApi.questUnavailable({ kind: "practice", quest_category: 15 }), null);
+});
+
+
+test("battle polling publishes once per completed request and ignores a late GET after abort", async () => {
+  const controller = new AbortController();
+  const published = [];
+  let pending = 0;
+  let maxPending = 0;
+  let release;
+  const read = (_id, signal) => {
+    assert.equal(signal, controller.signal);
+    pending++;
+    maxPending = Math.max(pending, maxPending);
+    return new Promise((resolve) => { release = (job) => { pending--; resolve(job); }; });
+  };
+  const task = devrunApi.followBattle({ id: "job-a", status: "queued" }, controller.signal,
+    (job) => published.push(job.status), read, async () => {});
+  await Promise.resolve();
+  assert.deepEqual(published, ["queued"]);
+  release({ id: "job-a", status: "running" });
+  await new Promise(setImmediate);
+  controller.abort();
+  release({ id: "job-a", status: "completed" });
+  await task;
+  assert.equal(maxPending, 1);
+  assert.deepEqual(published, ["queued", "running"]);
+
+  const closed = new AbortController();
+  closed.abort();
+  await devrunApi.followBattle({ id: "job-late-post", status: "queued" }, closed.signal,
+    () => assert.fail("late POST must not publish"), () => assert.fail("late POST must not poll"));
+});
+
+test("BattleCard latches submission synchronously and uses one cancellable ID", async () => {
+  const source = await readFile(new URL("../src/views/devrun/BattleCard.tsx", import.meta.url), "utf8");
+  assert.match(source, /if .*task\.current\) return;/);
+  assert.match(source, /task\.current = request;[\s\S]*await devrunApi\.battle/);
+  assert.match(source, /requestId: request\.id.*controller\.signal/);
+  assert.match(source, /current\.controller\.abort\(\);[\s\S]*devrunApi\.cancel\(current\.id\)/);
+  assert.match(source, /addEventListener\("pagehide", pageHidden\)/);
+  assert.match(source, /disabled=\{[^}]*submitting/);
+});
+
+test("clear-time and delta use cleared samples and surface seed failures in both runs", () => {
+  const report = {
+    summary: { clearTime: { mean: 200000 }, clearTimeClearedOnly: { mean: 18000 } },
+    baseline_summary: { clearTime: { mean: 10000 }, clearTimeClearedOnly: { mean: 22000 } },
+    runs: [{ seed: "a", outcome: "exception", exception: "数据错误\nstack" }],
+    baseline_runs: [{ seed: "b", outcome: "exception" }],
+  };
+  assert.deepEqual(devrunApi.clearedTimeMetric(report), { current: 18000, delta: -4000 });
+  assert.deepEqual(devrunApi.simulationErrors(report), ["改后种子 a · 数据错误", "改前种子 b · 执行异常"]);
+  report.summary.clearTimeClearedOnly = { mean: null };
+  assert.deepEqual(devrunApi.clearedTimeMetric(report), { current: null, delta: null });
+});
+
+test("overview requests its own category and stage from the server", async (t) => {
+  const fetchCall = t.mock.method(globalThis, "fetch", async () => new Response('{"last":null}'));
+  await devrunApi.devrunApi.lastSimulate("boss_battle:1/2", { quest_category: 2, quest_id: 1234 });
+  const [url] = fetchCall.mock.calls[0].arguments;
+  const query = new URL(url, "http://localhost").searchParams;
+  assert.deepEqual(Object.fromEntries(query), { kind: "boss", id: "boss_battle:1/2", category: "2", questId: "1234" });
+});
+
+test("draft-save validation is owned by each always-mounted detail and shared by both dock placements", async () => {
+  for (const file of ["CharacterDetail.tsx", "boss/BossDetail.tsx"]) {
+    const source = await readFile(new URL("../src/views/" + file, import.meta.url), "utf8");
+    assert.equal(source.match(/const validation = useDevRunValidation\(/g)?.length, 1);
+    assert.ok(source.indexOf("const validation = useDevRunValidation(") < source.indexOf("if (error) return"));
+    assert.equal(source.match(/validation=\{validation\}/g)?.length, 2);
+  }
+  const dock = await readFile(new URL("../src/views/devrun/DevRunDock.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(dock, /useDevRunValidation\(/);
+});
+
+test("simulate cancels when detached and displays only real progress", async () => {
+  const source = await readFile(new URL("../src/views/devrun/SimulateCard.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /seedStep|setInterval/);
+  assert.match(source, /addEventListener\("pagehide", pageHidden\)/);
+  assert.match(source, /abortRef\.current\?\.abort\(\);[\s\S]*devrunApi\.cancel\(request\)/);
+  assert.match(source, /运行中/);
+});
+
+test("boss targets round-trip through the existing router and distinguish same-wave slots", async () => {
+  const targets = await loadTs("../src/views/boss/devrunTargets.ts");
+  const router = await loadTs("../src/router.ts", [
+    [/import .* from "preact\/hooks";/, ""],
+  ]);
+  const boss = { wave: "3", code: "dragon", mode: "multi", slot: 4 };
+  const key = targets.enemyTargetKey(boss);
+  for (const target of [
+    { kind: "enemy", wave: "3", key },
+    { kind: "wave", wave: "3", key: undefined },
+    { kind: "position", wave: "3", key: "出口/左" },
+    { kind: "object", wave: "3", key: "0" },
+    { kind: "behavior", wave: "3", key: "dragon" },
+  ]) {
+    const route = router.parse(router.href({ work: "content", shop: "boss", quest: "boss_battle:1/2",
+      tab: "encounter", sub: targets.encodeBossTarget(target) }));
+    assert.deepEqual(targets.decodeBossTarget(route.sub), target);
+  }
+  assert.notEqual(key, targets.enemyTargetKey({ ...boss, slot: 5 }));
+  assert.equal(targets.decodeBossTarget("delivery"), undefined);
+});
+
+test("quest overview leaves unresolved aggregate HP unknown", async () => {
+  const source = await readFile(new URL("../src/views/boss/BossStageOverview.tsx", import.meta.url), "utf8");
+  assert.match(source, /formatNumberCompact\(doc\.total_hp\)\s*:\s*"未知"/);
+  assert.doesNotMatch(source, /hp_boss|总 HP 系数/);
 });
