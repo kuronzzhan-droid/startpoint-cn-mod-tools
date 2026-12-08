@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import copy
-import math
+from decimal import Decimal
 
 from .schema import iter_leaves, parse_rows
 from .scene_types import parse_jst_datetime
@@ -10,6 +10,7 @@ from .scene_types import parse_jst_datetime
 EMPTY = {"", "(None)"}
 SHOP = "master/shop/event_item_shop.orderedmap"
 ITEM = "master/item/item.orderedmap"
+CLEAR = "master/reward/clear_reward.orderedmap"
 SCORE = "master/reward/score_reward.orderedmap"
 RARE = "master/reward/rare_score_reward.orderedmap"
 QUEST_COLUMNS = {"name": (2, 1), "clearRewardId": (4, 1), "scoreRewardGroupId": (76, 1),
@@ -21,7 +22,7 @@ QUEST_COLUMNS = {"name": (2, 1), "clearRewardId": (4, 1), "scoreRewardGroupId": 
 
 def number(value, *, fraction=False):
     result = float(value) if fraction else int(value)
-    if not math.isfinite(result) or result < 0 or result > (1 if fraction else 2147483647):
+    if not 0 <= result <= (1 if fraction else 2147483647):
         raise ValueError("场景服务端投影包含越界数值")
     return result
 
@@ -56,21 +57,25 @@ def quest(row):
             for key, (column, factor) in QUEST_COLUMNS.items()}
 
 
-def reward(values, *, rare=False):
+def reward(values, *, rare=False, native=False):
     output = []
     for path, row in values:
         if rare:
-            item = {"name": "", "type": number(row[1]), "id": number(row[2]),
-                    "rarity": number(row[4], fraction=True)}
+            item = {"name": "", "type": number(row[1])}
+            if not native or row[2] not in EMPTY:
+                item["id"] = number(row[2])
+            item["rarity"] = number(row[4], fraction=True)
             if row[3] not in EMPTY:
                 item["count"] = number(row[3])
         elif row[1] == "0":
             item = {"position": number(path[-1]), "name": "", "type": 0,
-                    "reward_type": number(row[2]), "id": number(row[3]),
-                    "count": number(row[4]), "field5": number(row[5])}
+                    "reward_type": number(row[2])}
+            if not native or row[3] not in EMPTY:
+                item["id"] = number(row[3])
+            item.update(count=number(row[4]), field5=number(row[5]))
         elif row[1] == "1":
-            # Existing server uses a 0..100 inclusive integer roll. Keep the
-            # historical builder's half-point correction, not the display rate.
+            # The server rolls integer percentages. Preserve the historical
+            # builder's half-point correction.
             item = {"position": number(path[-1]), "name": "", "type": 1,
                     "id": number(row[6]), "rarity": round(number(row[7], fraction=True) - .005, 4)}
         else:
@@ -78,6 +83,61 @@ def reward(values, *, rare=False):
         output.append(item)
     if not output:
         raise ValueError("场景掉落组缺少实际客户端行")
+    return output
+
+
+# Native Stage projection. The legacy Scene exporter keeps its existing columns
+# and baseline drift rules so old specifications replay byte-for-byte.
+STAGE_REFS = ("clearRewardId", "scoreRewardGroupId", "sPlusRewardId")
+STAGE_AMOUNTS = ("rankPointReward", "characterExpReward", "manaReward", "poolExpReward")
+STAGE_RANK_TIMES = ("bRankTime", "aRankTime", "sRankTime", "sPlusRankTime")
+STAGE_LAYOUT = {
+    "boss_battle": (70, 84, (93, 94, 95, 96)),
+    "hard_multi": (71, 85, (94, 95, 96, 97)),
+    "practice": (71, 85, (94, 95, 96, 97)),
+    "advent": (76, 90, (99, 100, 101, 102)),
+}
+
+
+def stage_reward_columns(kind):
+    group, _, amount_columns = STAGE_LAYOUT[kind]
+    return dict(zip((*STAGE_REFS, *STAGE_AMOUNTS), (4, group, group + 1, *amount_columns)))
+
+
+def stage_settlement(row, kind):
+    """Read native reward slots, element and rank times from an attached battle."""
+    values = {}
+    for field, column in stage_reward_columns(kind).items():
+        cell = row[column]
+        if field in STAGE_REFS:
+            if cell not in EMPTY:
+                identity = number(cell)
+                if identity <= 0 or str(identity) != cell:
+                    raise ValueError(f"{field} 必须是正整数 ID")
+                values[field] = identity
+        else:
+            values[field] = number(cell)
+    group, rank_time, _ = STAGE_LAYOUT[kind]
+    element = number(row[group + 2])
+    if element > 5:
+        raise ValueError("结算元素必须在 0–5")
+    values["element"] = element
+    for offset, field in enumerate(STAGE_RANK_TIMES):
+        time = Decimal(row[rank_time + offset]) * 1000
+        if not time.is_finite() or time < 0 or time > 2147483647 or time != time.to_integral_value():
+            raise ValueError(f"{field} 必须能无损转换为非负毫秒")
+        values[field] = int(time)
+    return values
+
+
+def clear_reward(row):
+    """A ClearRewardValues leaf uses the existing single-record server shape."""
+    kind = number(row[1])
+    output = {"type": kind}
+    if kind in (0, 1, 2, 6, 7):
+        output["id"] = number(row[2])
+    if kind != 2:
+        output["count"] = number(row[3])
     return output
 
 
