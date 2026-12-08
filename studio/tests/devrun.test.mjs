@@ -18,6 +18,37 @@ const devrunApi = await loadTs("../src/devrunApi.ts", [
   [/import \{ get \} from "\.\/requests";/, "const get = async (url) => (await fetch(url)).json();"],
 ]);
 
+const stageApi = await loadTs("../src/bossApi.ts", [
+  [/import \{[\s\S]*?\} from "\.\/api";/, "const deliveryApi = () => ({});"],
+]);
+
+test("stage trial uses the compiled entry from the displayed revision", () => {
+  for (const [category, questId, selector, kind] of [
+    [7, 900006, "advent_event:900/6", "advent_event"],
+    [15, 1200000, "practice:1200000", "practice"],
+  ]) {
+    const readback = stageApi.stageEntryQuest({ category, questId: String(questId), selector, name: "New stage" });
+    assert.deepEqual(readback, { quest_category: category, quest_id: questId, selector, kind, name: "New stage" });
+    const report = { revision: 5, draftHash: "a".repeat(64), entry: { category, questId, selector, kind } };
+    assert.deepEqual(devrunApi.boundStageQuest(report, 5, readback), readback);
+    assert.equal(devrunApi.boundStageQuest(report, 6, readback), null);
+    assert.equal(devrunApi.boundStageQuest(report, 5, { ...readback, quest_id: 1 }), null);
+    assert.equal(devrunApi.boundStageQuest(report, 5, { ...readback, selector: "stage:" + questId }), null);
+    assert.equal(devrunApi.boundStageQuest({ ...report, draftHash: undefined }, 5, readback), null);
+  }
+});
+
+test("unmounted, invalid and shared entries cannot become a stage trial target", () => {
+  for (const questId of ["0", "-1", "1x", "2147483648"]) {
+    assert.equal(stageApi.stageEntryQuest({ category: 15, questId, selector: "practice:" + questId }), undefined);
+  }
+  assert.equal(stageApi.stageEntryQuest(null), undefined);
+  const expected = stageApi.stageEntryQuest({ category: 26, questId: "1006001", selector: "hard_multi:1006/1" });
+  assert.equal(devrunApi.boundStageQuest({
+    revision: 2, draftHash: "a".repeat(64), entry: { category: 26, questId: 1006001, selector: expected.selector },
+  }, 2, expected), null);
+});
+
 test("parseIssueRowKey handles bracket row index, skill slash tier, and plain keys", () => {
   assert.deepEqual(devrunApi.parseIssueRowKey("1110031[0]"), { key: "1110031", rowIndex: 0, level: null });
   assert.deepEqual(devrunApi.parseIssueRowKey("111003/2"), { key: "111003", rowIndex: 0, level: "2" });

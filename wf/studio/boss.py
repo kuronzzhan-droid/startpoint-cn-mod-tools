@@ -156,23 +156,31 @@ def stage_source(source):
         yield SimpleNamespace(stage_base=base, version=source.version)
 
 
-def compile_boss(source, store, draft, *, server_dir=None, client_profile=None, provides=None):
+def compile_stage_replay(base, store, draft, *, server_dir, capture_base_inputs=False):
+    from .boss_dispatch import replay_stage
+
     validate(draft)
     quest = draft["characterId"]
-    requests = _requests(draft)
+    _identity(draft, quest, base.version)
+    state, _, checks, ids = replay_stage(base, quest, _requests(draft), server_dir=server_dir,
+                                         reserved=store.stage_reservations(quest),
+                                         capture_base_inputs=capture_base_inputs)
+    state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
+    return state, checks, ids
+
+
+def compile_boss(source, store, draft, *, server_dir=None, client_profile=None, provides=None):
+    quest = draft["characterId"]
     if quest.startswith("stage:"):
-        from .boss_dispatch import replay_stage
         from wf.boss.stage_draft import stage_base
+
         with stage_source(source) as bound:
-            base = stage_base(bound)
-            _identity(draft, quest, base.version)
-            state, _, checks, _ = replay_stage(base, quest, requests, server_dir=server_dir,
-                                                reserved=store.stage_reservations(quest))
-            state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
+            state, checks, _ = compile_stage_replay(stage_base(bound), store, draft, server_dir=server_dir)
     else:
+        validate(draft)
         _identity(draft, quest, source.version)
         reserved = BossEditor(source, store=store, server_dir=server_dir)._reservations(quest)
-        state, _, checks, _ = _replay(source, quest, requests, server_dir=server_dir, reserved=reserved,
+        state, _, checks, _ = _replay(source, quest, _requests(draft), server_dir=server_dir, reserved=reserved,
                                     client_profile=client_profile, provides=provides)
         state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
     return {"client": state.client, "servers": state.servers,

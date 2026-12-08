@@ -1,8 +1,8 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
 import { useEffect, useState } from "preact/hooks";
 import {
-  BaselineQuest, DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevRunKind, DevRunPresets,
-  DevRunQuestOption, DevRunStatus, ValidationIssue,
+  BaselineQuest, boundStageQuest, DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec,
+  DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus, SHARED_BATTLE_NOTICE, ValidationIssue,
 } from "../../devrunApi";
 import { BattleCard } from "./BattleCard";
 import { ExportCard } from "./ExportCard";
@@ -36,6 +36,7 @@ export function DevRunDock({
   initialQuest,
   siblingQuests,
   baselineQuest,
+  bindStageEntry = false,
   inDrawer,
   onLocateIssue,
 }: {
@@ -48,6 +49,7 @@ export function DevRunDock({
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
   baselineQuest?: BaselineQuest;
+  bindStageEntry?: boolean;
   inDrawer?: boolean;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
 }) {
@@ -60,6 +62,9 @@ export function DevRunDock({
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
   const [party, setParty] = useState<DevBattlePartySpec | null>(null);
+  const trialQuest = bindStageEntry ? boundStageQuest(validation.report, revision, initialQuest) : selectedQuest;
+  const trialNotice = initialQuest?.quest_category === 26 || validation.report?.entry?.category === 26
+    ? SHARED_BATTLE_NOTICE : initialQuest ? "请先校验当前候选" : "请先挂载练习或 Advent 单人入口";
 
   useEffect(() => {
     devrunApi.status().then(setStatus, () => setStatus(null));
@@ -95,34 +100,36 @@ export function DevRunDock({
         status={status}
         onLocateIssue={onLocateIssue}
       />
-      <SimulateCard
-        kind={kind}
-        subjectId={subjectId}
-        draftRevision={draftRevision}
-        candidate={candidate}
-        baselineQuest={baselineQuest}
-        status={status}
-        issueCount={issueCount}
-        presets={presets}
-        selectedQuest={selectedQuest}
-        onQuestChange={setSelectedQuest}
-        siblingQuests={siblingQuests}
-        partyMode={partyMode}
-        onPartyModeChange={setPartyMode}
-        party={party}
-        onPartyChange={setParty}
-        currentCharacterId={characterId}
-      />
-      <BattleCard
-        kind={kind}
-        subjectId={subjectId}
-        candidate={candidate}
-        status={status}
-        issueCount={issueCount}
-        selectedQuest={selectedQuest}
-        party={party}
-        partyLabel={partyLabel}
-      />
+      {trialQuest ? <>
+        <SimulateCard
+          kind={kind}
+          subjectId={subjectId}
+          draftRevision={draftRevision}
+          candidate={candidate}
+          baselineQuest={baselineQuest}
+          status={status}
+          issueCount={issueCount}
+          presets={presets}
+          selectedQuest={trialQuest}
+          onQuestChange={setSelectedQuest}
+          siblingQuests={siblingQuests}
+          partyMode={partyMode}
+          onPartyModeChange={setPartyMode}
+          party={party}
+          onPartyChange={setParty}
+          currentCharacterId={characterId}
+        />
+        <BattleCard
+          kind={kind}
+          subjectId={subjectId}
+          candidate={candidate}
+          status={status}
+          issueCount={issueCount}
+          selectedQuest={trialQuest}
+          party={party}
+          partyLabel={partyLabel}
+        />
+      </> : <p class="small muted">{trialNotice}</p>}
       <ExportCard key={`${kind}:${subjectId}:${draftRevision}`} kind={kind} subjectId={subjectId}
         validate={() => validation.runValidate(false, true)}
         validating={validation.state === "running"}

@@ -16,7 +16,7 @@ from wf.view.safety import local_output
 
 from .devrun import compile_dev_draft
 from .devrun_base import open_unity_base
-from .devrun_candidate import bind_candidate, require_current_base
+from .devrun_candidate import require_client_base, require_current_base
 from .drafts import DraftError
 from .rehearsal_server import key_diff
 
@@ -113,6 +113,9 @@ def _report(document):
             f"候选 SHA-256 {document['draftHash']}。",
             "", "## 文件与去向", "", "| 逻辑路径 | 去向 | 标记 | 导出文件 |",
             "| --- | --- | --- | --- |"]
+    if entry := document.get("entry"):
+        rows[4:4] = [f"原生入口 `{entry['selector']}`，类别 {entry['category']}，"
+                     f"quest ID {entry['questId']}，群组 `{entry['group']}`。"]
     for item in document["files"]:
         labels = "、".join(WARNINGS[flag] for flag in item["flags"]) or "—"
         rows.append(f"| `{item['logicalPath']}` | {LABELS[item['destination']]} | {labels} | `{item['source']}` |")
@@ -149,9 +152,7 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
         base_warnings = []
         if draft.members:
             with open_unity_base(config, version=draft.base_version, require_export_layers=True) as baseline:
-                latest = bind_candidate(draft, baseline)
-                if latest.draft_hash != draft.draft_hash:
-                    raise DraftError("Unity 基底发布前像已变化，请重新校验并导出")
+                require_client_base(draft, baseline)
                 if baseline.store is None:
                     base_warnings.append("本次基底未挂载 PC store。归类依据为 bundle 和 supplement。")
             files = _client_entries(draft, stage)
@@ -176,7 +177,7 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
                     "counts": counts, "warnings": [*warnings, *base_warnings]}
         write_json(stage / "export.json", document)
         (stage / "EXPORT.md").write_text(_report(document), encoding="utf-8", newline="\n")
-        require_current_base(draft, config)
+        require_current_base(draft, config, server_dir=app.server_dir)
         stage.rename(target)
     return document
 

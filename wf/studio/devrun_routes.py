@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .devrun import DevRunConfigError, DevRunService
+from .devrun_candidate import DevRunInputError
 from .drafts import DraftError
 
 
@@ -18,6 +19,8 @@ class DevRunRoutes:
             return json_response(fn())
         except DevRunConfigError as exc:
             return json_response(exc.payload(), exc.status)
+        except DevRunInputError as exc:
+            return json_response(exc.payload(), 400)
 
     def status(self, query):
         from .server import json_response

@@ -16,11 +16,11 @@ STAGE_COMPILERS = {
 }
 
 
-def replay_stage(base, quest, requests, *, server_dir, reserved, segments=None):
+def replay_stage(base, quest, requests, *, server_dir, reserved, segments=None, capture_base_inputs=False):
     from .drafts import validate
     from wf.boss.stage_draft import StageState, allocate_stage
 
-    state = StageState(base, server_dir=server_dir)
+    state = StageState(base, server_dir=server_dir, capture_base_inputs=capture_base_inputs)
     state.reserved_products = frozenset(reserved.get("products", ()))
     if not requests or requests[0]["operation"] != "create_stage":
         raise ValueError("create_stage must be the first operation in a stage draft")
@@ -63,7 +63,7 @@ def apply_stage_operation(state, ids, request, checks):
     if operation == "stage_shop" and (reader := getattr(state.base, "tables", None)) is not None:
         from functools import lru_cache
 
-        read = lru_cache(maxsize=None)(reader.read)
+        read = lru_cache(maxsize=None)(state.effective_table)
 
         def occupied(logical, key):
             master = read(logical)

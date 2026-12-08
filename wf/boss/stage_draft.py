@@ -12,7 +12,7 @@ from wf.text.edit import _encode
 
 from . import schema as s
 from .behavior_identity import STATES, WATCH
-from .edit_state import BossEditState, digest, freeze_tree, leaf, parse_native_node, put
+from .edit_state import BossEditState, BossInputDrift, digest, freeze_tree, leaf, parse_native_node, put
 from .identity import safe_id
 from .scene_types import AQ
 from .stage_numbering import LIMITS, next_id, numeric_keys, start_segment
@@ -44,6 +44,17 @@ def stage_base(source):
 
 
 class StageState(BossEditState):
+    def __init__(self, source, *, server_dir=None, capture_base_inputs=False):
+        super().__init__(source, server_dir=server_dir)
+        self.effective_inputs = {} if capture_base_inputs else None
+
+    def effective_table(self, logical):
+        if self.effective_inputs is not None:
+            for path, match in self.base.tables.snapshot(logical).items():
+                if self.effective_inputs.setdefault(path, match) != match:
+                    raise BossInputDrift(path)
+        return self.base.tables.read(logical)
+
     def raw(self, logical):
         raw = super().raw(logical)
         # A missing resource is an asserted preimage, including for read-only inputs.
@@ -89,7 +100,7 @@ def allocate_stage(state, requested, reservations, *, reward=None, segments=None
     def tables(logical):
         raw = state.readonly_table(logical)
         reader = getattr(state.base, "tables", None)
-        effective = reader.read(logical) if reader is not None and (creating or reward is not None) else None
+        effective = state.effective_table(logical) if reader is not None and (creating or reward is not None) else None
         return (raw, effective.rows) if effective is not None else (raw,)
 
     quests, rewards = set(), set()

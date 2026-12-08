@@ -249,4 +249,9 @@ def compile_stage(inputs, ids, spec):
     try:
         return _compile(_View(inputs), ids, spec)
     except ValueError as exc:
-        return StageDelta(checks=(result(RULE, "问题", str(exc), blocking=True, issues=[str(exc)]),))
+        standard = isinstance(spec, dict) and spec.get("kind") == "standard"
+        logical = s.STANDARD_BOSS if standard else STATES
+        key = spec.get("sourceEnemyCode") if standard else ids["boss"]
+        path = [key] if isinstance(key, str) and key else []
+        return StageDelta(checks=(result(RULE, "问题", str(exc), blocking=True, issues=[str(exc)],
+                                         logical=logical, path=path),))

@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import { onDraftChange, type DraftChange } from "../../api";
 import type { ComponentChildren } from "preact";
-import { boss, bossKey, bossSubject, BossOptions, StageRead, StageRule } from "../../bossApi";
-import { devrunApi, DevRunStatus, ValidationIssue } from "../../devrunApi";
+import { boss, bossKey, bossSubject, BossOptions, stageEntryQuest, StageRead, StageRule } from "../../bossApi";
+import { ValidationIssue } from "../../devrunApi";
 import { href } from "../../router";
 import { ChangesPanel } from "../Changes";
 import { Drawer, ElementBadge, Notice } from "../common";
 import { Loading } from "../Loading";
-import { useIsNarrowDock } from "../devrun/DevRunDock";
-import { ExportCard } from "../devrun/ExportCard";
-import { useDevRunValidation, ValidateCard } from "../devrun/ValidateCard";
+import { DevRunDock, useIsNarrowDock } from "../devrun/DevRunDock";
 import { ChecksPanel } from "./BossChecks";
 import { PreviewState } from "./BossParams";
 import { StageOverview } from "./BossStageOverview";
@@ -97,7 +95,9 @@ export function StageDetail({ quest, tab, sub, renderChange }: {
   const props = { quest, draft, onPreview: setPreview, onWritten: reload };
   const element = questElement(String(draft.encounter?.recommendedElement ?? ""));
   const checks = preview?.checks ?? draft.checks;
-  const rail = (inDrawer: boolean) => <StageDock quest={quest} revision={draft.changeset.revision}
+  const rail = (inDrawer: boolean) => <DevRunDock kind="boss" subjectId={quest}
+    draftListenKey={bossKey(quest)} draftRevision={String(draft.changeset.revision)}
+    element={element} initialQuest={stageEntryQuest(entry)} bindStageEntry
     inDrawer={inDrawer} onLocateIssue={locateIssue} />;
 
   return <section class="page detail boss-detail-page has-devrun-dock">
@@ -149,17 +149,4 @@ export function StageDetail({ quest, tab, sub, renderChange }: {
         renderChange={renderChange} />
     </Drawer>}
   </section>;
-}
-
-function StageDock({ quest, revision, inDrawer, onLocateIssue }: {
-  quest: string; revision: number; inDrawer: boolean; onLocateIssue: (issue: ValidationIssue) => boolean;
-}) {
-  const [status, setStatus] = useState<DevRunStatus | null>(null);
-  const validation = useDevRunValidation("boss", quest, bossKey(quest));
-  useEffect(() => { devrunApi.status().then(setStatus, () => {}); }, []);
-  return <aside class={"devrun-dock" + (inDrawer ? " in-drawer" : "")} aria-label="试战栏">
-    <ValidateCard validation={validation} status={status} onLocateIssue={onLocateIssue} />
-    <ExportCard key={revision} kind="boss" subjectId={quest} validating={validation.state === "running"}
-      hasIssues={Boolean(validation.report?.issues.length)} validate={() => validation.runValidate(false, true)} />
-  </aside>;
 }

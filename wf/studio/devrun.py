@@ -387,20 +387,17 @@ def _resolve_subject(app, kind: str, subject_id: str):
     if kind == "boss":
         quest = str(subject_id).strip()
         store = app.boss.store
-        changeset = None
-        try:
-            changeset = store.load(quest)
-        except DraftError:
-            changeset = None
+        changeset = store.load(quest)
         canonical = quest
         if changeset is None:
             try:
                 from wf.boss.reader import BossReader
                 found = BossReader(app.source).find(quest)
+            except (ValueError, KeyError):
+                pass
+            else:
                 canonical = found["selector"]
                 changeset = store.load(canonical)
-            except (ValueError, KeyError, DraftError):
-                canonical = quest
         store.directory(canonical)
         return canonical, store, changeset
     raise DraftError(f"不支持的草稿类型：{kind}")
@@ -409,10 +406,25 @@ def _resolve_subject(app, kind: str, subject_id: str):
 def compile_dev_draft(app, kind: str, subject_id: str, *, config=None) -> CompiledDevDraft:
     """Load a single candidate using the app's per-kind compiler or the legacy draft reader."""
     adapter = getattr(app, "devrun_compilers", {}).get(kind)
-    if adapter is None:
-        draft = _compile_legacy(app, kind, subject_id)
-    else:
+    if adapter is not None:
         draft = adapter(app, subject_id, config)
+    elif kind == "boss":
+        from .stage_devrun import compile_stage_dev_draft, legacy_entry
+
+        subject_id = str(subject_id).strip()
+        try:
+            if subject_id.startswith("stage:"):
+                config = config or load_devrun_config()
+                draft = compile_stage_dev_draft(app, subject_id, config)
+            else:
+                draft = _compile_legacy(app, kind, subject_id)
+                draft.entry = legacy_entry(app.source, draft)
+        except (ValueError, KeyError, OSError) as exc:
+            if isinstance(exc, DraftError):
+                raise
+            raise DraftError(str(exc)) from exc
+    else:
+        draft = _compile_legacy(app, kind, subject_id)
     if (draft.kind != kind or not draft.name.startswith(f"{kind}-")
             or not _SAFE_DRAFT_NAME.fullmatch(draft.name) or ".." in draft.name):
         raise DraftError("DevRun 编译器返回无效的候选身份")
@@ -781,7 +793,7 @@ class DevRunService:
         wfcheck = self._require_wfcheck(cfg)
         draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
         with self._draft_lock(draft.name):
-            require_current_base(draft, cfg)
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
             clean_tables = sorted({str(t).strip() for t in (tables or []) if str(t).strip()})
             cache_key = _canonical_json({
@@ -823,7 +835,7 @@ class DevRunService:
                 timeout=300,
                 creationflags=_CREATE_NO_WINDOW,
             )
-            require_current_base(draft, cfg)
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             payload = _parse_json_stdout(proc.stdout, proc.stderr, proc.returncode, "wfcheck validate")
             if "issues" not in payload:
                 raise DraftError(payload.get("message") or payload.get("error") or "wfcheck 未返回校验报告")
@@ -884,10 +896,13 @@ class DevRunService:
                 raise DraftError("baselineQuest 必须包含关卡类别和 ID")
             baseline_quest = self._quest_identity(baseline_quest)
         draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
+        from .stage_devrun import require_trial_entry
+
+        require_trial_entry(draft, clean_spec)
         baseline = resolve_baseline(cfg, clean_spec, baseline_dir, baseline_quest)
 
         with self._draft_lock(draft.name):
-            require_current_base(draft, cfg)
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             require_baseline_current(cfg, baseline)
             mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
             cache_key = _canonical_json({
@@ -934,7 +949,7 @@ class DevRunService:
                 reference = self._simulate_process(ref_cmd, request_id)
                 compare_reference(payload, reference)
 
-            require_current_base(draft, cfg)
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             require_baseline_current(cfg, baseline)
             annotate_baseline(payload, baseline)
             if "runs" not in payload:
@@ -1011,9 +1026,13 @@ class DevRunService:
     def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any],
                      revision: int | None = None, draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
-        player_exe = self._require_player(cfg)
         clean_spec = self._validate_spec(spec)
         draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
+        from .stage_devrun import require_trial_entry
+
+        require_trial_entry(draft, clean_spec)
+        player_exe = self._require_player(cfg)
+        require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
 
         job_id = "job-" + secrets.token_hex(6)
         job_dir = (cfg.dev_root / "jobs" / job_id).resolve()
@@ -1083,7 +1102,7 @@ class DevRunService:
             job.started_at = _now_iso()
             job.gate = gate.inspect()
 
-            require_current_base(draft, config)
+            require_current_base(draft, config, server_dir=getattr(self.app, "server_dir", None))
             actual = {path.relative_to(job.dev_data_dir).as_posix(): sha256(path.read_bytes())
                       for path in job.dev_data_dir.rglob("*") if path.is_file()}
             if (actual != draft.manifest()["members"]

@@ -66,10 +66,22 @@ export interface DevBattleSpec {
   result_path?: string;
 }
 
+export interface DevRunEntry {
+  selector: string;
+  kind: "boss_battle" | "advent_event" | "practice" | "hard_multi";
+  category: 2 | 7 | 15 | 26;
+  questId: number;
+  logical: string;
+  path: string[];
+  group: string;
+  phaseRefs: { logical: string; path: string[]; state?: string; resource?: string }[];
+}
+
 export interface DevRunCandidateRef {
   revision?: number | null;
   draftHash?: string;
   baseSnapshotSha256?: string;
+  entry?: DevRunEntry;
 }
 
 interface DevRunSubject extends DevRunCandidateRef {
@@ -297,7 +309,8 @@ export interface LastSimulateEntry extends DevRunCandidateRef {
 }
 
 export class DevRunError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string, readonly path?: string | null) {
+  constructor(message: string, readonly status: number, readonly code?: string, readonly path?: string | null,
+    readonly logical?: string | null, readonly keyPath?: (string | number)[]) {
     super(message);
   }
 }
@@ -316,7 +329,7 @@ async function postDevRun<T>(url: string, body: unknown, signal?: AbortSignal): 
   });
   const data = await response.json().catch(() => ({ error: `HTTP ${response.status}` }));
   if (!response.ok) {
-    throw new DevRunError(data.error || `HTTP ${response.status}`, response.status, data.code, data.path);
+    throw new DevRunError(data.error || `HTTP ${response.status}`, response.status, data.code, data.path, data.logical, data.keyPath);
   }
   return data as T;
 }
@@ -400,6 +413,16 @@ export function bossQuestOption(item: { id: string; name: string; kind: string; 
     kind: item.kind,
     selector: item.selector,
   };
+}
+
+export function boundStageQuest(
+  report: DevRunCandidateRef | null, revision: number | undefined, expected: DevRunQuestOption | undefined,
+): DevRunQuestOption | null {
+  const entry = report?.entry;
+  if (!report?.draftHash || report.revision !== revision || !entry || !expected
+      || entry.category === 26 || entry.category !== expected.quest_category
+      || entry.questId !== expected.quest_id || entry.selector !== expected.selector) return null;
+  return { ...expected, kind: entry.kind };
 }
 
 /** Parse wfcheck row_key like "1110031[0]", "111003/1", "111003" into key + rowIndex/level. */

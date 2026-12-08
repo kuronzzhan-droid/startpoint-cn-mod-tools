@@ -272,6 +272,16 @@ export interface StageEntry {
   name?: string; folderName?: string; spec?: { folderId: string; sourceQuestId: string; name: string };
 }
 
+export function stageEntryQuest(entry: StageEntry | null) {
+  if (!entry || !/^[0-9]{1,10}$/.test(entry.questId)) return undefined;
+  const questId = Number(entry.questId);
+  if (questId < 1 || questId > 2147483647) return undefined;
+  const kind = ({ 2: "boss_battle", 7: "advent_event", 15: "practice", 26: "hard_multi" } as Record<number, string>)[entry.category];
+  if (!kind) return undefined;
+  return { quest_category: entry.category, quest_id: questId, kind, selector: entry.selector,
+    name: entry.name || entry.spec?.name || entry.questId };
+}
+
 export interface StageRead {
   questId: string;
   boss: null;
