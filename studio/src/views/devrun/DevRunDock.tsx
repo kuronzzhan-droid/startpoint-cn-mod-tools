@@ -34,7 +34,7 @@ export function DevRunDockFrame({ inDrawer, children }: { inDrawer?: boolean; ch
 export function DevRunDock({
   kind,
   subjectId,
-  draftListenKey,
+  validation,
   draftRevision,
   characterId,
   element,
@@ -45,18 +45,17 @@ export function DevRunDock({
 }: {
   kind: DevRunKind;
   subjectId: string;
-  draftListenKey: string;
+  validation: ReturnType<typeof useDevRunValidation>;
   draftRevision: string;
   characterId?: string;
   element?: string | null;
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
   inDrawer?: boolean;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey);
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");

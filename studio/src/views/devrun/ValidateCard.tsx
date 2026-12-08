@@ -30,7 +30,7 @@ export function useDevRunValidation(kind: DevRunKind, subjectId: string, draftLi
     setErrorMsg(null);
     try {
       const res = await devrunApi.validate({ kind, id: subjectId, allTables, force }, controller.signal);
-      if (seq !== seqRef.current) return;
+      if (seq !== seqRef.current || controller.signal.aborted) return;
       setReport(res);
       setState(res.ok && res.issues.length === 0 ? "ok" : "error");
       return res;
@@ -73,7 +73,7 @@ export function ValidateCard({ validation, status, onLocateIssue, fullCheck = tr
   fullCheck?: boolean;
   checkedLabel?: string;
   status: DevRunStatus | null;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const { state, report, errorMsg, runValidate } = validation;
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
@@ -146,8 +146,8 @@ export function ValidateCard({ validation, status, onLocateIssue, fullCheck = tr
                 <button
                   type="button"
                   class="devrun-issue-btn"
-                  onClick={() => {
-                    const jumped = onLocateIssue ? onLocateIssue(issue) : false;
+                  onClick={async () => {
+                    const jumped = onLocateIssue ? await onLocateIssue(issue) : false;
                     if (!jumped) {
                       setExpanded((prev) => ({ ...prev, [idx]: !prev[idx] }));
                     }

@@ -1,3 +1,5 @@
+import { decodeBossTarget, encodeBossTarget, enemyTargetKey } from "./devrunTargets";
+import { useDevRunValidation } from "../devrun/ValidateCard";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ComponentChildren } from "preact";
 import { DraftChange, onDraftChange } from "../../api";
@@ -82,12 +84,15 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const subject = useMemo(() => bossSubject(questId), [questId]);
   const draft = useDraftOf(subject);
   const built = useDeliveries(questId, bossDeliveries);
-  const link = (t?: string): Route => ({ work: "content", shop: "boss", quest, tab: t });
+  const link = (t?: string, target?: string): Route => ({ work: "content", shop: "boss", quest, tab: t, sub: target });
+
+  const validation = useDevRunValidation("boss", questId, bossKey(questId));
 
   if (error) return <section class="page"><BackLink /><Notice kind="error">读取副本失败：{error}</Notice></section>;
   if (!read) return <section class="page"><BackLink /><Loading label={`正在读取副本 ${quest}……`} /></section>;
 
   const doc = read.boss;
+  const target = drawer ? undefined : decodeBossTarget(sub);
   const q = doc.quest;
   const element = questElement(q.fields.recommended_element);
   const item = list?.items.find((i) => i.selector === q.selector);
@@ -112,13 +117,13 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
     .map((i) => bossQuestOption({ id: i.id, name: shortName(i.name), kind: i.kind, selector: i.selector }));
   const locateIssue = (issue: ValidationIssue): boolean => {
     const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
-    let targetTab: string | null = null;
-    if (tbl.includes("quest")) targetTab = "params";
-    else if (tbl.includes("zone") || tbl.includes("boss") || tbl.includes("zako")) targetTab = "encounter";
-    else if (tbl.includes("field") || tbl.includes("terrain")) targetTab = "terrain";
-    else if (tbl.includes("esdl") || tbl.includes("routine")) targetTab = "behavior";
-    if (!targetTab) return false;
-    location.hash = href(link(targetTab));
+    const row = (issue.row_key || "").replace(/\[\d+\]$/, "");
+    const enemy = doc.enemies.find((e) => e.table?.endsWith("/" + tbl + ".orderedmap")
+      && e.path?.join("/") === row);
+    if (!enemy) return false;
+    location.hash = href(link("encounter", encodeBossTarget({
+      kind: "enemy", wave: enemy.wave, key: enemyTargetKey(enemy),
+    })));
     if (narrowDock) setDevrunOpen(false);
     return true;
   };
@@ -189,14 +194,14 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
           ) : null}
           {active === "overview" ? (
             <BossStageOverview doc={doc} questId={read.questId} rev={rev}
-              onJump={(t) => { location.hash = href(link(t)); }} />
+              onJump={(t, destination) => { location.hash = href(link(t, encodeBossTarget(destination))); }} />
           ) : null}
           {doc.routing.kind === "BothBoss" && (active === "encounter" || active === "overview") ? <HiddenQuests doc={doc} /> : null}
-          {active === "encounter" ? <BossEncounter doc={doc} /> : active === "rewards" ? <BossRewards doc={doc} /> : null}
-          {host("terrain", () => <BossTerrain doc={doc} questId={read.questId} rev={rev} list={list} options={options}
+          {active === "encounter" ? <BossEncounter doc={doc} target={target} /> : active === "rewards" ? <BossRewards doc={doc} /> : null}
+          {host("terrain", () => <BossTerrain target={active === "terrain" ? target : undefined} doc={doc} questId={read.questId} rev={rev} list={list} options={options}
             onPreview={previewFor("terrain")} onWritten={written} />)}
           {host("shop", () => <BossShopWeapons doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("shop")} onWritten={written} />)}
-          {host("behavior", () => <BossBehavior doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("behavior")} onWritten={written} />)}
+          {host("behavior", () => <BossBehavior target={active === "behavior" ? target : undefined} doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("behavior")} onWritten={written} />)}
           {/* Kept mounted so unwritten edits survive a look at 遭遇 / 奖励. */}
           <div class="boss-params-host" hidden={active !== "params"}>
             <BossParams doc={doc} questId={read.questId} list={list} drafts={drafts} onPreview={previewFor("params")}
@@ -208,7 +213,7 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
             <DevRunDock
               kind="boss"
               subjectId={read.questId}
-              draftListenKey={bossKey(read.questId)}
+              validation={validation}
               draftRevision={rev}
               element={element}
               initialQuest={initialQuest}
@@ -224,7 +229,7 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
           <DevRunDock
             kind="boss"
             subjectId={read.questId}
-            draftListenKey={bossKey(read.questId)}
+            validation={validation}
             draftRevision={rev}
             element={element}
             initialQuest={initialQuest}
