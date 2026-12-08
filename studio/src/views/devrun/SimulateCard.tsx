@@ -3,10 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, CharacterSummary } from "../../api";
 import { boss, BossListItem } from "../../bossApi";
 import {
-  aggregateBreakdown, aggregateByCharacter, bossQuestOption, DEFAULT_PRACTICE_QUEST, devrunApi,
-  DevBattlePartySpec, DevBattleSpec, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
+  aggregateBreakdown, aggregateByCharacter, baselineLabel, BaselineQuest, bossQuestOption, DEFAULT_PRACTICE_QUEST, devrunApi,
+  DevBattlePartySpec, DevBattleSpec, DevRunCandidateRef, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
   formatDelta, formatNumberCompact, formatSecondsMs, pushRecentQuest, readRecentQuests,
-  saveBossClearRate, SimulationReport,
+  saveBossClearRate, SHARED_BATTLE_NOTICE, SimulationReport,
 } from "../../devrunApi";
 import { Avatar } from "../common";
 import { TeamEditorModal } from "./TeamEditorModal";
@@ -19,6 +19,8 @@ export function SimulateCard({
   kind,
   subjectId,
   draftRevision,
+  candidate,
+  baselineQuest,
   status,
   issueCount,
   presets,
@@ -34,6 +36,8 @@ export function SimulateCard({
   kind: DevRunKind;
   subjectId: string;
   draftRevision: string;
+  candidate: DevRunCandidateRef;
+  baselineQuest?: BaselineQuest;
   status: DevRunStatus | null;
   issueCount: number;
   presets: DevRunPresets | null;
@@ -61,7 +65,6 @@ export function SimulateCard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<SimulationReport | null>(null);
 
-  const cacheRef = useRef<Map<string, SimulationReport>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef<string | null>(null);
 
@@ -75,7 +78,12 @@ export function SimulateCard({
   useEffect(() => {
     setReport(null);
     setErrorMsg(null);
-  }, [kind, subjectId]);
+    setRunning(false);
+    return () => {
+      abortRef.current?.abort();
+      reqIdRef.current = null;
+    };
+  }, [kind, subjectId, draftRevision, baselineQuest?.quest_category, baselineQuest?.quest_id]);
 
   // Estimate seed progress indicator while wfcheck simulate runs in-process.
   useEffect(() => {
@@ -116,9 +124,10 @@ export function SimulateCard({
 
   const questKey = (q: DevRunQuestOption) => `${q.quest_category}:${q.quest_id}`;
   const wfAvailable = status ? status.wfcheck.available : true;
+  const sharedBattle = selectedQuest.quest_category === 26;
 
   const runSimulate = () => {
-    if (!party) return;
+    if (!party || sharedBattle || !selectedQuest.quest_id) return;
     const spec: DevBattleSpec = {
       quest_category: selectedQuest.quest_category,
       quest_id: selectedQuest.quest_id,
@@ -127,15 +136,6 @@ export function SimulateCard({
       skill_demo: false,
       time_limit_sec: Math.max(10, Number(timeLimitSec) || 180),
     };
-    const cacheKey = JSON.stringify({ kind, subjectId, draftRevision, spec, seeds });
-    const cached = cacheRef.current.get(cacheKey);
-    if (cached) {
-      setReport({ ...cached, cached: true });
-      setErrorMsg(null);
-      if (kind === "boss") saveBossClearRate(subjectId, cached.summary?.clearRate ?? null);
-      return;
-    }
-
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -149,12 +149,11 @@ export function SimulateCard({
     }
 
     devrunApi.simulate(
-      { kind, id: subjectId, spec, seeds, baselineDir: "default", requestId },
+      { ...candidate, kind, id: subjectId, spec, seeds, baselineQuest, requestId },
       controller.signal,
     ).then(
       (res) => {
         if (reqIdRef.current !== requestId) return;
-        cacheRef.current.set(cacheKey, res);
         setReport(res);
         setRunning(false);
         if (kind === "boss") {
@@ -171,17 +170,20 @@ export function SimulateCard({
 
   const cancelSimulate = () => {
     const rid = reqIdRef.current;
+    reqIdRef.current = null;
     abortRef.current?.abort();
     if (rid) devrunApi.cancel(rid).catch(() => {});
     setRunning(false);
   };
 
   const afterBreakdown = useMemo(() => aggregateBreakdown(report?.runs), [report]);
-  const beforeBreakdown = useMemo(() => aggregateBreakdown(report?.baseline_runs), [report]);
-  const charRows = useMemo(() => aggregateByCharacter(report?.runs, report?.baseline_runs), [report]);
+  const baselineRuns = report?.baseline?.kind === "invalid" ? undefined : report?.baseline_runs;
+  const beforeBreakdown = useMemo(() => aggregateBreakdown(baselineRuns), [baselineRuns]);
+  const charRows = useMemo(() => aggregateByCharacter(report?.runs, baselineRuns), [report, baselineRuns]);
 
   const cmp = report?.comparison;
   const sum = report?.summary;
+  const comparisonLabel = baselineLabel(report?.baseline);
 
   return (
     <section class="devrun-card" aria-label="数值预演">
@@ -315,7 +317,7 @@ export function SimulateCard({
           <button
             type="button"
             class="primary"
-            disabled={!wfAvailable || !party}
+            disabled={!wfAvailable || !party || sharedBattle || !selectedQuest.quest_id}
             onClick={runSimulate}
           >
             预演
@@ -331,7 +333,9 @@ export function SimulateCard({
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
-      {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
+      {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
+      {comparisonLabel ? <p class="small muted">{comparisonLabel}</p> : null}
+      {errorMsg || report?.baselineError ? <p class="small error-text" role="alert">{errorMsg || report?.baselineError}</p> : null}
 
       {report && sum ? (
         <>
@@ -385,7 +389,7 @@ export function SimulateCard({
 
           <div class="devrun-bars" aria-label="伤害构成">
             <div class="small muted">伤害构成（悬停看数值与占比）</div>
-            {report.baseline_runs?.length ? (
+            {baselineRuns?.length ? (
               <div class="devrun-bar-row">
                 <span class="muted">改前</span>
                 <div class="devrun-bar-track">

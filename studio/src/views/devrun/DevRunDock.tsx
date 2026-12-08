@@ -1,7 +1,7 @@
 // Shared right-hand DevRunDock (340px wide, or Drawer when viewport <1280px).
 import { useEffect, useState } from "preact/hooks";
 import {
-  DEFAULT_PRACTICE_QUEST, devrunApi, DevBattlePartySpec, DevRunKind, DevRunPresets,
+  BaselineQuest, DEFAULT_PRACTICE_QUEST, devrunApi, draftRequestRevision, DevBattlePartySpec, DevRunKind, DevRunPresets,
   DevRunQuestOption, DevRunStatus, ValidationIssue,
 } from "../../devrunApi";
 import { BattleCard } from "./BattleCard";
@@ -35,6 +35,7 @@ export function DevRunDock({
   element,
   initialQuest,
   siblingQuests,
+  baselineQuest,
   inDrawer,
   onLocateIssue,
 }: {
@@ -46,12 +47,15 @@ export function DevRunDock({
   element?: string | null;
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
+  baselineQuest?: BaselineQuest;
   inDrawer?: boolean;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey);
+  const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision);
+  const revision = draftRequestRevision(draftRevision);
+  const candidate = { revision, draftHash: validation.report?.draftHash };
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");
@@ -95,6 +99,8 @@ export function DevRunDock({
         kind={kind}
         subjectId={subjectId}
         draftRevision={draftRevision}
+        candidate={candidate}
+        baselineQuest={baselineQuest}
         status={status}
         issueCount={issueCount}
         presets={presets}
@@ -110,6 +116,7 @@ export function DevRunDock({
       <BattleCard
         kind={kind}
         subjectId={subjectId}
+        candidate={candidate}
         status={status}
         issueCount={issueCount}
         selectedQuest={selectedQuest}
