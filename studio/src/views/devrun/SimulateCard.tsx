@@ -200,7 +200,7 @@ export function SimulateCard({
   const baseline = resultBaseline && "characterId" in resultBaseline ? resultBaseline : undefined;
   const showDelta = baseline?.kind !== "absent";
   const beforeLabel = baseline?.kind === "draft" ? `修订 ${baseline.revision}`
-    : baseline?.kind === "reference" ? `母本 ${baseline.characterId}` : "改前";
+    : baseline?.kind === "reference" && "characterId" in baseline ? `母本 ${baseline.characterId}` : "改前";
   const afterLabel = showDelta ? "改后" : "候选";
   const comparisonLabel = resultBaseline && "questCategory" in resultBaseline ? baselineLabel(resultBaseline) : undefined;
 
@@ -373,7 +373,7 @@ export function SimulateCard({
       {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
       {comparisonLabel ? <p class="small muted">{comparisonLabel}</p> : null}
       {errorMsg || presetError ? <p class="small error-text" role="alert">{errorMsg || presetError}</p> : null}
-      {baseline?.kind === "absent" ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
+      {baseline?.kind === "absent" && "characterId" in baseline ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
       {formalCharacter && report?.draftHash ? <details class="small">
         <summary>本次候选 SHA（修订 {report.revision}）</summary>
         <code style={{ overflowWrap: "anywhere" }}>{report.draftHash}</code>

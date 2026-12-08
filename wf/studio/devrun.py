@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
-import importlib.util
 import json
 import os
 import re
@@ -31,6 +30,7 @@ from .devrun_baseline import annotate_baseline, compare_reference, quest_categor
 from .devrun_candidate import (
     CompiledDevDraft, bind_candidate, canonical_json as _canonical_json, has_unity_base, require_current_base,
 )
+from .devrun_launch import UnityGateAdapter
 from .drafts import DraftError
 
 DEFAULT_DEV_DATA_ROOT = REPOSITORY / "work" / "dev-data"
@@ -43,8 +43,6 @@ _SAFE_DRAFT_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _CACHE_MAX = 128
 _JOBS_MAX = 64
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_GATE_MODULE_CACHE: dict[str, Any] = {}
-_GATE_MODULE_LOCK = threading.Lock()
 
 
 class DevRunConfigError(DraftError):
@@ -110,12 +108,12 @@ def _resolve_optional_path(raw: Any, *, base: Path | None = None) -> Path | None
     return expanded.resolve()
 
 
-def _discover_unity_gate(player_exe: Path | None, wfcheck: Path | None) -> Path | None:
+def _discover_unity_gate(*anchors: Path | None) -> Path | None:
     """Locate ws/unity_gate.py near configured Unity paths without hardcoding machine paths."""
-    for anchor in (player_exe, wfcheck):
+    for anchor in anchors:
         if anchor is None:
             continue
-        for parent in (anchor.parent, *anchor.parents):
+        for parent in anchor.parents:
             for candidate in (parent / "unity_gate.py", parent / "ws" / "unity_gate.py"):
                 if candidate.is_file():
                     return candidate.resolve()
@@ -145,11 +143,14 @@ def load_devrun_config() -> DevRunConfig:
 
     wfcheck = pick_path("WF_DEVRUN_WFCHECK", "wfcheck", "devrun_wfcheck")
     player_exe = pick_path("WF_DEVRUN_PLAYER_EXE", "player_exe", "devrun_player_exe")
-    unity_gate = pick_path("WF_DEVRUN_UNITY_GATE", "unity_gate", "devrun_unity_gate")
-    if unity_gate is None:
-        unity_gate = _discover_unity_gate(player_exe, wfcheck)
-    store_dir = pick_path("WF_DEVRUN_STORE_DIR", "store_dir")
     repo = pick_path("WF_DEVRUN_REPO", "repo")
+    # Prefer the project gate next to the configured checkout or build over a path override.
+    unity_gate = _discover_unity_gate(
+        repo / "ws" / "unity_gate.py" if repo is not None else None, player_exe, wfcheck,
+    )
+    if unity_gate is None:
+        unity_gate = pick_path("WF_DEVRUN_UNITY_GATE", "unity_gate", "devrun_unity_gate")
+    store_dir = pick_path("WF_DEVRUN_STORE_DIR", "store_dir")
     unity_tree = pick_path("WF_DEVRUN_UNITY_TREE", "unity_tree")
     dev_data_root = pick_path("WF_DEVRUN_DATA_DIR", "dev_data_root", default=DEFAULT_DEV_DATA_ROOT)
     dev_root = pick_path("WF_DEVRUN_ROOT", "dev_root", default=DEFAULT_DEV_ROOT)
@@ -171,184 +172,6 @@ def is_unity_mode(config: DevRunConfig | None = None) -> bool:
     """True when devrun.player_exe is configured and exists on disk."""
     cfg = config or load_devrun_config()
     return cfg.player_exe is not None and cfg.player_exe.is_file()
-
-
-def _load_gate_module(gate_path: Path):
-    key = str(gate_path.resolve())
-    with _GATE_MODULE_LOCK:
-        cached = _GATE_MODULE_CACHE.get(key)
-        if cached is not None:
-            return cached
-        spec = importlib.util.spec_from_file_location("wf_studio_unity_gate_dyn", key)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"无法加载 unity_gate.py：{key}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _GATE_MODULE_CACHE[key] = module
-        return module
-
-
-class UnityGateAdapter:
-    """Slot reservation adapter wrapping ws/unity_gate.py (or an isolated slot directory)."""
-
-    def __init__(self, *, gate_path: Path | None = None, slot_dir: Path | None = None,
-                 slots: int = 2, skip_resource_gate: bool = False):
-        self.gate_path = gate_path
-        self._slot_dir = slot_dir
-        self._slots = max(1, int(slots))
-        self.skip_resource_gate = skip_resource_gate
-
-    def _module(self):
-        if self._slot_dir is not None or self.gate_path is None or not self.gate_path.is_file():
-            return None
-        return _load_gate_module(self.gate_path)
-
-    def _ws_dir(self, mod) -> Path:
-        if self._slot_dir is not None:
-            self._slot_dir.mkdir(parents=True, exist_ok=True)
-            return self._slot_dir
-        if mod is not None and hasattr(mod, "WS"):
-            return Path(mod.WS)
-        fallback = DEFAULT_DEV_ROOT / ".slots"
-        fallback.mkdir(parents=True, exist_ok=True)
-        return fallback
-
-    def _slot_count(self, mod) -> int:
-        if self._slot_dir is not None:
-            return self._slots
-        if mod is not None and hasattr(mod, "SLOTS"):
-            return int(mod.SLOTS)
-        return self._slots
-
-    def _alive(self, pid: int, mod) -> bool:
-        if mod is not None and hasattr(mod, "_alive"):
-            return bool(mod._alive(pid))
-        if pid <= 0:
-            return False
-        if os.name == "nt":
-            try:
-                import ctypes
-                handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-                if not handle:
-                    return False
-                code = ctypes.c_ulong()
-                ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-                ctypes.windll.kernel32.CloseHandle(handle)
-                return code.value == 259
-            except Exception:
-                return True
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-
-    def reap(self) -> None:
-        mod = self._module()
-        if mod is not None and self._slot_dir is None and hasattr(mod, "_reap"):
-            mod._reap()
-            return
-        ws = self._ws_dir(mod)
-        for index in range(self._slot_count(mod)):
-            slot = ws / f"gate-slot-{index}"
-            try:
-                parts = slot.read_text(encoding="utf-8", errors="ignore").split()
-                owner = int(parts[0]) if parts else -1
-            except FileNotFoundError:
-                continue
-            except Exception:
-                try:
-                    if time.time() - slot.stat().st_mtime > 60:
-                        slot.unlink()
-                except OSError:
-                    pass
-                continue
-            if owner <= 0 or not self._alive(owner, mod):
-                try:
-                    slot.unlink()
-                except OSError:
-                    pass
-
-    def inspect(self) -> dict[str, Any]:
-        mod = self._module()
-        self.reap()
-        ws = self._ws_dir(mod)
-        total = self._slot_count(mod)
-        holders = []
-        for index in range(total):
-            slot = ws / f"gate-slot-{index}"
-            if slot.exists():
-                text = slot.read_text(encoding="utf-8", errors="ignore").strip()
-                holders.append(text or f"slot-{index}")
-        busy = len(holders)
-        c33_priority = (ws / "gate-c33d-priority").exists()
-        non_c33_busy = sum(1 for h in holders if len(h.split()) >= 2 and not h.split()[1].startswith("c33"))
-        blocked_by_priority = c33_priority and non_c33_busy > 0
-        available = (busy < total) and not blocked_by_priority
-        return {
-            "slots": total,
-            "busy": busy,
-            "holders": holders,
-            "available": available,
-            "priorityActive": c33_priority,
-            "message": f"Unity/Player 已占 {busy}/{total}，等待中" if not available else f"空闲（{busy}/{total}）",
-        }
-
-    def try_acquire(self, label: str) -> Path | None:
-        mod = self._module()
-        self.reap()
-        ws = self._ws_dir(mod)
-        total = self._slot_count(mod)
-        free = [i for i in range(total) if not (ws / f"gate-slot-{i}").exists()]
-        if not free:
-            return None
-        if (ws / "gate-c33d-priority").exists() and not str(label).startswith("c33"):
-            held = [
-                (ws / f"gate-slot-{i}").read_text(encoding="utf-8", errors="ignore").split(" ", 2)[1:2]
-                for i in range(total)
-                if (ws / f"gate-slot-{i}").exists()
-            ]
-            if any(h and not h[0].startswith("c33") for h in held):
-                return None
-        for index in free:
-            path = ws / f"gate-slot-{index}"
-            try:
-                fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                try:
-                    os.write(fd, f"{os.getpid()} {label} (studio waiting)\n".encode("utf-8"))
-                finally:
-                    os.close(fd)
-                return path
-            except FileExistsError:
-                continue
-        return None
-
-    def wait_resource_gate(self, label: str) -> None:
-        if self.skip_resource_gate or os.environ.get("WF_NO_UNITY_GATE") == "1":
-            return
-        mod = self._module()
-        if mod is None or self._slot_dir is not None:
-            return
-        gate_script = getattr(mod, "GATE", None)
-        bash = getattr(mod, "BASH", None)
-        if gate_script is not None and Path(gate_script).is_file() and bash:
-            mod.wait(label, player=True)
-
-    def bind_pid(self, slot_path: Path | None, pid: int, label: str) -> None:
-        if slot_path is None:
-            return
-        try:
-            slot_path.write_text(f"{pid} {label}\n", encoding="utf-8")
-        except OSError:
-            pass
-
-    def release(self, slot_path: Path | None) -> None:
-        if slot_path is None:
-            return
-        try:
-            slot_path.unlink()
-        except OSError:
-            pass
 
 
 def _safe_draft_name(kind: str, subject_id: str) -> str:
@@ -468,6 +291,11 @@ def _compile_formal_character(app, kind, canonical_id, store, changeset, *, unit
             raise DraftError("编译期间草稿已更新，请重新校验当前候选")
         if unity_base is not None:
             from .devrun_character import trial_profile
+            for logical in {path.split("/", 1)[1]
+                            for path in changeset["characterAuthoring"].get("baseInputs", {})
+                            if path.startswith(("target/", "effective/"))}:
+                base_inputs.update(unity_base.tables.snapshot(logical) if logical.endswith(".orderedmap")
+                                   else unity_base.snapshot([logical]))
             trial = trial_profile(app.source, unity_base, changeset,
                                   {logical: raw for (_, logical), raw in members.items()}, server_dir)
         # Prefer "common" over other roots when the same logical path appears more than once.
@@ -618,17 +446,15 @@ def _parse_json_stdout(stdout: str, stderr: str, rc: int, tool: str) -> dict[str
 
 
 def _player_command(player_exe: Path, dev_data_dir: Path, spec_path: Path, dev_root: Path) -> list[str]:
-    suffix = player_exe.suffix.lower()
-    base = [sys.executable, "-B", str(player_exe)] if suffix == ".py" else [str(player_exe)]
     return [
-        *base,
+        str(player_exe),
         "--pl-dev-data-dir", str(dev_data_dir),
         "--pl-dev-battle", str(spec_path),
         "--pl-test-root", str(dev_root),
         "-screen-fullscreen", "0",
         "-screen-width", "1280",
         "-screen-height", "720",
-        "--pl-fps", "60",
+        "--no-audio",
     ]
 
 
@@ -655,7 +481,6 @@ class BattleJob:
     exception: str | None = None
     exit_code: int | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
-    proc: subprocess.Popen | None = field(default=None, repr=False)
 
     def snapshot(self) -> dict[str, Any]:
         stage_labels = {
@@ -760,7 +585,16 @@ class DevRunService:
             wf_error = f"配置的 devrun.wfcheck 不存在：{cfg.wfcheck}"
         else:
             wf_error = None
-        gate_info = self._gate(cfg).inspect()
+        gate = self._gate(cfg)
+        gate_info = gate.inspect()
+        pl_config_key = "devrun.player_exe"
+        if pl_available:
+            gate_error = self._battle_launch_error(cfg, gate)
+            if gate_error:
+                pl_available = False
+                pl_reason = gate_error.code
+                pl_error = str(gate_error)
+                pl_config_key = gate_error.config_key
         return {
             "wfcheck": {
                 "configured": cfg.wfcheck is not None,
@@ -778,7 +612,7 @@ class DevRunService:
                 "reason": pl_reason,
                 "error": pl_error,
                 "hint": PLAYER_UPGRADE_HINT,
-                "configKey": "devrun.player_exe",
+                "configKey": pl_config_key,
             },
             "unityMode": is_unity_mode(cfg),
             "gate": gate_info,
@@ -822,6 +656,27 @@ class DevRunService:
                 path=str(cfg.player_exe),
             )
         return cfg.player_exe
+
+    def _battle_launch_error(self, cfg: DevRunConfig, gate: UnityGateAdapter) -> DevRunConfigError | None:
+        if not gate.configured:
+            return DevRunConfigError(
+                "未找到项目的 Unity 统一启动入口（需要 unity_gate.py、resource-gate.sh 和 tools/pc_test_launch.py）",
+                code="devrun_gate_unavailable", config_key="devrun.unity_gate",
+                path=str(cfg.unity_gate) if cfg.unity_gate else None,
+            )
+        if cfg.player_exe and not (cfg.player_exe.stem.lower().startswith("wfport")
+                                   and cfg.player_exe.suffix.lower() == ".exe"):
+            return DevRunConfigError(
+                "统一闸只跟踪 WFPort 开发客户端，请配置 WFPort*.exe",
+                code="devrun_player_not_counted", config_key="devrun.player_exe", path=str(cfg.player_exe),
+            )
+        local_appdata = os.environ.get("LOCALAPPDATA")
+        if local_appdata and cfg.dev_root.resolve().is_relative_to((Path(local_appdata) / "WFPort").resolve()):
+            return DevRunConfigError(
+                "请配置独立试战目录（devrun.dev_root）",
+                code="devrun_shared_profile", config_key="devrun.dev_root", path=str(cfg.dev_root),
+            )
+        return None
 
     def _wfcheck_global_args(self, cfg: DevRunConfig) -> list[str]:
         args: list[str] = []
@@ -1034,63 +889,63 @@ class DevRunService:
     def _simulate_character(self, cfg, wfcheck, draft, spec, seeds, seed_list,
                             baseline_dir, baseline_hash, baseline_character, request_id):
         from .devrun_character import baseline_spec
-        from .devrun_character_baseline import compare_runs, formal_baseline, frozen_root
+        from .devrun_character_baseline import formal_baseline, frozen_root
 
         with self._draft_lock(draft.name):
             require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
-            baseline = formal_baseline(self.app, cfg, draft, spec, baseline_dir,
-                                       baseline_hash, baseline_character)
+            baseline = formal_baseline(self.app, cfg, draft, spec, baseline_dir, baseline_hash, baseline_character)
             root = frozen_root(cfg, draft.draft_hash)
-            manifest = root / "candidate.json"
-            if manifest.exists() and manifest.read_text(encoding="utf-8").strip() != _canonical_json(draft.manifest()):
+            manifest_path = root / "candidate.json"
+            if manifest_path.exists() and json.loads(manifest_path.read_bytes()) != draft.manifest():
                 raise DraftError("冻结目录的候选哈希不一致")
-            cache_key = _canonical_json({
-                "op": "simulate", "hash": draft.draft_hash, "spec": spec, "seeds": seeds,
-                "seedList": seed_list, "baseline": baseline.label,
-                "wfcheck": self._tool_identity(cfg, wfcheck),
+            mat = _write_dev_data(draft, root, directory="d")
+            key = _canonical_json({
+                "op": "simulate", "hash": mat.draft_hash, "spec": spec, "seeds": seeds,
+                "seedList": seed_list, "baseline": baseline.label, "wfcheck": self._tool_identity(cfg, wfcheck),
             })
-            hit = self._cache_get(cache_key)
+            hit = self._cache_get(key)
             if hit is not None:
                 hit["cached"] = True
-                self._record_last_simulate(draft.name, spec, hit)
+                self._record_last_simulate(mat.draft_name, spec, hit)
                 return hit
-            mat = _write_dev_data(draft, root, directory="d")
+
             specs = cfg.dev_root / "specs"
             specs.mkdir(parents=True, exist_ok=True)
-            stem = sha256(cache_key.encode("utf-8"))
-
-            def run(suffix, run_spec, data_dir):
-                path = specs / f"{stem}{suffix}.json"
-                path.write_text(_canonical_json(run_spec) + "\n", encoding="utf-8")
-                cmd = [sys.executable, "-B", str(wfcheck), *self._wfcheck_global_args(cfg),
-                       "simulate", "--spec", str(path), "--seeds", str(seeds)]
-                if data_dir is not None:
-                    cmd += ["--dev-data-dir", str(data_dir)]
-                if seed_list:
-                    cmd += ["--seed-list", ",".join(seed_list)]
-                return self._simulate_process(cmd, request_id)
-
-            payload = run("", spec, mat.dev_data_dir)
-            if baseline.character is not None:
-                before = run("-baseline", baseline_spec(spec, draft.trial["character"], baseline.character),
-                             baseline.data_dir)
-                compare_runs(payload, before)
+            slug = sha256(key.encode("utf-8"))
+            payload = self._run_character_spec(cfg, wfcheck, specs / f"{slug}.json", spec, seeds,
+                                               seed_list, mat.dev_data_dir, request_id)
+            if baseline.character is not None and payload.get("runs"):
+                reference = baseline_spec(spec, draft.trial["character"], baseline.character)
+                before = self._run_character_spec(cfg, wfcheck, specs / f"{slug}-reference.json",
+                                                  reference, seeds, seed_list, baseline.data_dir, request_id)
+                compare_reference(payload, before)
             require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
-            if not manifest.exists() and payload.get("runs") and all(
-                    not result.get("exception") for result in payload["runs"]):
-                temporary = manifest.with_suffix(f".{secrets.token_hex(4)}.tmp")
-                try:
-                    temporary.write_text(_canonical_json(draft.manifest()) + "\n", encoding="utf-8")
-                    temporary.replace(manifest)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            annotate_baseline(payload, baseline)
+            if "runs" not in payload:
+                raise DraftError(payload.get("message") or payload.get("error") or "wfcheck 未返回预演报告")
             payload.update(draft.binding(), cached=False, draftName=mat.draft_name,
-                           devDataDir=str(mat.dev_data_dir), files=mat.files, spec=spec,
-                           baseline=baseline.label)
+                           devDataDir=str(mat.dev_data_dir), files=mat.files, spec=spec)
             if payload.get("ok"):
-                self._cache_put(cache_key, payload)
-                self._record_last_simulate(draft.name, spec, payload)
+                if not manifest_path.exists():
+                    temporary = manifest_path.with_suffix(f".{secrets.token_hex(4)}.tmp")
+                    try:
+                        temporary.write_text(_canonical_json(draft.manifest()) + "\n", encoding="utf-8")
+                        temporary.replace(manifest_path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                self._cache_put(key, payload)
+                self._record_last_simulate(mat.draft_name, spec, payload)
             return payload
+
+    def _run_character_spec(self, cfg, wfcheck, path, spec, seeds, seed_list, data_dir, request_id):
+        path.write_text(_canonical_json(spec) + "\n", encoding="utf-8")
+        cmd = [sys.executable, "-B", str(wfcheck), *self._wfcheck_global_args(cfg),
+               "simulate", "--spec", str(path), "--seeds", str(seeds)]
+        if data_dir is not None:
+            cmd += ["--dev-data-dir", str(data_dir)]
+        if seed_list:
+            cmd += ["--seed-list", ",".join(seed_list)]
+        return self._simulate_process(cmd, request_id)
 
     def _simulate_process(self, cmd, request_id):
         if request_id and request_id in self._cancelled_requests:
@@ -1157,6 +1012,11 @@ class DevRunService:
     def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any],
                      revision: int | None = None, draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
+        player_exe = self._require_player(cfg)
+        gate = self._gate(cfg)
+        launch_error = self._battle_launch_error(cfg, gate)
+        if launch_error:
+            raise launch_error
         clean_spec = self._validate_spec(spec)
         draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
         from .stage_devrun import require_trial_entry
@@ -1166,7 +1026,6 @@ class DevRunService:
             from .devrun_character import require_character
 
             require_character(clean_spec, draft.subject_id)
-        player_exe = self._require_player(cfg)
         require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
 
         job_id = "job-" + secrets.token_hex(6)
@@ -1180,7 +1039,6 @@ class DevRunService:
         clean_spec["result_path"] = str(result_path)
         spec_path.write_text(_canonical_json(clean_spec) + "\n", encoding="utf-8")
 
-        gate = self._gate(cfg)
         job = BattleJob(
             id=job_id,
             kind=kind,
@@ -1199,8 +1057,11 @@ class DevRunService:
         with self._lock:
             self._jobs[job_id] = job
             self._jobs.move_to_end(job_id)
-            while len(self._jobs) > _JOBS_MAX:
-                self._jobs.popitem(last=False)
+            for old_id, old_job in list(self._jobs.items()):
+                if len(self._jobs) <= _JOBS_MAX:
+                    break
+                if old_job.finished_at is not None:
+                    del self._jobs[old_id]
 
         worker = threading.Thread(
             target=self._run_battle_job,
@@ -1208,104 +1069,59 @@ class DevRunService:
             name=f"devrun-battle-{job_id}",
             daemon=True,
         )
+        queued = job.snapshot()
         worker.start()
-        return job.snapshot()
+        return queued
 
     def _run_battle_job(self, job: BattleJob, gate: UnityGateAdapter, config: DevRunConfig,
                         draft: CompiledDevDraft) -> None:
-        label = f"studio-devrun-{job.id}"
-        slot_path: Path | None = None
-        try:
-            while not job.cancel_event.is_set():
-                slot_path = gate.try_acquire(label)
-                if slot_path is not None:
-                    break
-                job.gate = gate.inspect()
-                job.cancel_event.wait(self._poll_interval)
-
-            if job.cancel_event.is_set():
-                job.status = "cancelled"
-                job.finished_at = _now_iso()
-                return
-
-            gate.wait_resource_gate(label)
-            if job.cancel_event.is_set():
-                job.status = "cancelled"
-                job.finished_at = _now_iso()
-                return
-
-            job.status = "starting"
-            job.started_at = _now_iso()
-            job.gate = gate.inspect()
-
+        def verify_inputs() -> None:
             require_current_base(draft, config, server_dir=getattr(self.app, "server_dir", None))
             actual = {path.relative_to(job.dev_data_dir).as_posix(): sha256(path.read_bytes())
                       for path in job.dev_data_dir.rglob("*") if path.is_file()}
             if (actual != draft.manifest()["members"]
                     or sha256(job.spec_path.read_bytes()) != job.spec_sha256):
                 raise DraftError("排队试战的候选数据或战斗规格已变化")
+
+        def progress(stage: str, snapshot: dict) -> None:
+            job.gate = snapshot
+            if stage == "starting":
+                job.started_at = _now_iso()
+            job.status = stage
+
+        status = "failed"
+        try:
             cmd = _player_command(job.player_exe, job.dev_data_dir, job.spec_path, job.dev_root)
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=_CREATE_NO_WINDOW if job.player_exe.suffix.lower() == ".py" else 0,
+            job.exit_code, detail = gate.run(
+                cmd, job.spec_path.parent, job.cancel_event, verify_inputs, progress,
+                poll_interval=min(0.2, self._poll_interval),
             )
-            job.proc = proc
-            gate.bind_pid(slot_path, proc.pid, label)
-            job.status = "running"
-
-            while proc.poll() is None:
-                if job.cancel_event.is_set():
-                    try:
-                        proc.terminate()
-                        proc.wait(timeout=5)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
-                    job.status = "cancelled"
-                    job.finished_at = _now_iso()
-                    return
-                time.sleep(0.1)
-
-            stdout, stderr = proc.communicate()
-            job.exit_code = proc.returncode
-            job.finished_at = _now_iso()
-
-            if job.result_path.is_file():
+            if job.cancel_event.is_set():
+                status = "cancelled"
+            elif job.result_path.is_file():
                 try:
                     parsed = json.loads(job.result_path.read_text(encoding="utf-8-sig"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    job.status = "failed"
+                    if not isinstance(parsed, dict):
+                        raise ValueError("应为 JSON 对象")
+                except (OSError, ValueError) as exc:
                     job.error = f"结果文件解析失败：{exc}"
                     return
                 job.result = parsed
                 exc_text = parsed.get("exception")
                 if parsed.get("outcome") == "exception" or exc_text:
-                    job.status = "failed"
                     job.exception = str(exc_text or "试战异常")
-                    job.error = job.exception.splitlines()[0]
+                    job.error = next(iter(job.exception.splitlines()), "试战异常")
                 else:
-                    job.status = "completed"
+                    status = "completed"
             else:
-                detail = (stderr or stdout or "").strip()
-                if len(detail) > 400:
-                    detail = detail[-400:]
-                job.status = "failed"
-                job.error = f"试战已结束（退出码 {proc.returncode}），但未生成结果文件" + (f"：{detail}" if detail else "")
+                job.error = f"试战已结束（退出码 {job.exit_code}），但未生成结果文件"
+                if detail:
+                    job.error += f"。{detail[-400:]}"
         except Exception as exc:  # noqa: BLE001
-            job.status = "failed"
             job.error = f"{type(exc).__name__}: {exc}"
-            job.finished_at = _now_iso()
         finally:
-            job.proc = None
-            gate.release(slot_path)
-            job.gate = gate.inspect()
+            job.finished_at = _now_iso()
+            job.status = status
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -1325,12 +1141,9 @@ class DevRunService:
                 pass
             return {"ok": True, "id": job_id, "status": "cancelled"}
         if job is not None:
+            if job.status in {"completed", "failed", "cancelled"}:
+                return {"ok": True, "id": job_id, "status": job.status}
             job.cancel_event.set()
-            if job.proc is not None:
-                try:
-                    job.proc.terminate()
-                except Exception:
-                    pass
             return {"ok": True, "id": job_id, "status": "cancelling"}
         return {"ok": False, "id": job_id, "status": "not_found"}
 
@@ -1340,7 +1153,7 @@ class DevRunService:
         draft, candidate, trial_specs, effective_equipment = None, None, {}, None
         chars = self.app.character_list()
         if character_id:
-            cid, store, changeset = _resolve_subject(self.app, "character", character_id)
+            cid, _, changeset = _resolve_subject(self.app, "character", character_id)
             if changeset and "characterAuthoring" in changeset:
                 from .devrun_base import open_unity_base
                 from .devrun_character import effective_party
@@ -1452,7 +1265,7 @@ class DevRunService:
             "ability_soul_ids": [equip_ids[0] if equip_ids else None, None, None],
         }
         return {
-            **({"draftHash": draft.draft_hash, "revision": draft.revision} if draft is not None else {}),
+            **(draft.binding() if draft is not None else {}),
             "element": wanted_el,
             "defaultQuest": dict(DEFAULT_PRACTICE_QUEST),
             "defaultParty": default_party,

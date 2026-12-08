@@ -24,8 +24,8 @@ export interface DevRunStatus {
   };
   unityMode: boolean;
   gate: {
-    slots: number;
-    busy: number;
+    slots: number | null;
+    busy: number | null;
     holders: string[];
     available: boolean;
     priorityActive?: boolean;
@@ -96,11 +96,15 @@ export type CharacterTrialBaseline =
   | { kind: "reference"; characterId: string };
 export type BaselineQuest = Pick<DevBattleSpec, "quest_category" | "quest_id">;
 
-export interface TrialBaseline {
+type QuestBaseline = {
   kind: "same" | "reference" | "explicit" | "absent" | "disabled" | "invalid";
   questCategory: number | string;
   questId: number;
-}
+};
+
+export type TrialBaseline = QuestBaseline
+  | { kind: "absent" | "reference" | "invalid"; characterId: string }
+  | { kind: "draft"; characterId: string; revision: number; draftHash: string };
 
 export interface DevRunQuestOption {
   quest_category: number;
@@ -397,7 +401,7 @@ export function devBattleSpec(
 export const SHARED_BATTLE_NOTICE = "共同决战仅支持校验和导出";
 
 export function baselineLabel(baseline?: TrialBaseline): string | undefined {
-  if (!baseline) return undefined;
+  if (!baseline || !("questId" in baseline)) return undefined;
   const quest = `${baseline.questCategory}/${baseline.questId}`;
   switch (baseline.kind) {
     case "same": return `基底同关 ${quest}`;

@@ -17,15 +17,13 @@ export function useDevRunValidation(
   const [state, setState] = useState<"idle" | "running" | "ok" | "error">("idle");
   const [checked, setChecked] = useState<{ key: string; report: ValidationReport } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const key = JSON.stringify([kind, subjectId, draftRevision]);
+  const key = JSON.stringify([kind, subjectId, draftRevision, draftHash]);
   const report = checked?.key === key ? checked.report : null;
   const currentKey = useRef(key);
   currentKey.current = key;
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const candidateRef = useRef(candidate);
-  candidateRef.current = candidate;
 
   const runValidate = async (allTables: boolean, force = false) => {
     if (timerRef.current) clearTimeout(timerRef.current);

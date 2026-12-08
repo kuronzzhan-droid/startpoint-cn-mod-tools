@@ -62,9 +62,15 @@ export function DevRunDock({
   const revision = draftRequestRevision(draftRevision);
   const presetKey = JSON.stringify([kind, subjectId, characterId, element, kind === "character" && draftRevision]);
   const [loadedPresetKey, setLoadedPresetKey] = useState("");
-  const presetCandidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
+  const presetCandidate = {
+    revision,
+    draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined,
+    baseSnapshotSha256: loadedPresetKey === presetKey ? presets?.baseSnapshotSha256 : undefined,
+  };
   const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision, presetCandidate);
-  const candidate = bindStageEntry ? { revision, draftHash: validation.report?.draftHash } : presetCandidate;
+  const candidate = bindStageEntry ? {
+    revision, draftHash: validation.report?.draftHash, baseSnapshotSha256: validation.report?.baseSnapshotSha256,
+  } : presetCandidate;
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
   const [partyMode, setPartyMode] = useState<PartyPresetMode>("default");

@@ -69,30 +69,3 @@ def formal_baseline(app, cfg, draft, spec, baseline_dir, baseline_hash, baseline
         require_character(baseline_spec(spec, draft.trial["character"], reference), baseline_character)
         return TrialBaseline({"kind": "reference", "characterId": baseline_character}, reference)
     return TrialBaseline({"kind": "absent", "characterId": cid})
-
-
-def compare_runs(payload, baseline):
-    def delta(metric, stat):
-        after = (payload.get("summary") or {}).get(metric)
-        before = (baseline.get("summary") or {}).get(metric)
-        if stat is not None:
-            after = after.get(stat) if isinstance(after, dict) else None
-            before = before.get(stat) if isinstance(before, dict) else None
-        return after - before if isinstance(after, (int, float)) and isinstance(before, (int, float)) else None
-
-    payload.update(
-        ok=bool(payload.get("ok") and baseline.get("ok")),
-        baseline_runs=baseline.get("runs"),
-        baseline_summary=baseline.get("summary"),
-        comparison={
-            "clearRateDelta": delta("clearRate", None),
-            "clearTimeMeanDelta": delta("clearTime", "mean"),
-            "clearTimeMedianDelta": delta("clearTime", "median"),
-            "clearTimeWorstDelta": delta("clearTime", "worst"),
-            "totalDamageMeanDelta": delta("totalDamage", "mean"),
-            "damageTakenMeanDelta": delta("damageTaken", "mean"),
-            "deathCountMeanDelta": delta("deathCount", "mean"),
-        },
-    )
-    if not baseline.get("runs") and not baseline.get("ok"):
-        payload["baselineError"] = baseline.get("message") or baseline.get("error")

@@ -7,10 +7,10 @@ import time
 from zipfile import ZipFile
 
 from test_studio_character_authoring import CID, CODE, CREATE, IDENTITY, SPEECH, _response, formal_authoring
-from test_studio_devrun import _write_fake_player
+from test_studio_devrun import _write_fake_gate, _write_fake_player
 from wf.studio import devrun_export
 from wf.studio.clone_tables import T
-from wf.studio.devrun import DevRunService, UnityGateAdapter
+from wf.studio.devrun import DevRunService
 from wf.studio.drafts import sha256
 
 
@@ -38,12 +38,12 @@ else:
     print(json.dumps({"ok": True, "runs": runs, "summary": {"seeds": len(runs)},
                       "baselineDir": value("--baseline-dir") if "--baseline-dir" in args else None}))
 """, encoding="utf-8")
-    player = root / "player.py"
+    player = root / "WFPort-fake.exe"
+    gate = _write_fake_gate(root) / "unity_gate.py"
     _write_fake_player(player, root / "player-args.json")
-    cfg = replace(case.cfg, wfcheck=wfcheck, player_exe=player,
+    cfg = replace(case.cfg, wfcheck=wfcheck, player_exe=player, unity_gate=gate,
                   dev_data_root=root / "dev-data", dev_root=root / "dev-root")
     app.devrun.service = DevRunService(app, config_loader=lambda: cfg,
-        gate_factory=lambda _: UnityGateAdapter(slot_dir=root / "slots", skip_resource_gate=True),
         poll_interval=0.05)
     with ZipFile(case.cfg.unity_tree / "Assets/StreamingAssets/wf-fullflow-supplement.zip", "w"):
         pass

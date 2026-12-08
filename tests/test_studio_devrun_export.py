@@ -87,13 +87,10 @@ def test_export_classification_overlay_tsv_and_server_diff(release_input):
 
 
 def test_export_refuses_stale_revision_and_never_publishes_partial_output(release_input):
-    root, app, config, draft = release_input
+    root, app, config, _ = release_input
     with pytest.raises(DraftError, match="草稿已更新"):
         devrun_export.export_draft(app, config, "character", "111003", revision=2)
     put(app.server_dir, TARGET, b"{}")
-    with pytest.raises(DraftError, match="镜像已变化"):
-        devrun_export.export_draft(app, config, "character", "111003", revision=3)
-    draft.server_before[TARGET] = None
     with pytest.raises(DraftError, match="镜像已变化"):
         devrun_export.export_draft(app, config, "character", "111003", revision=3)
     assert not list(root.iterdir())

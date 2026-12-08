@@ -51,6 +51,8 @@ class CompiledDevDraft:
     server_inputs: dict[str, str | None] = field(default_factory=dict)
     trial: dict | None = None
 
+    trial: dict | None = None
+
     def manifest(self):
         from .devrun_base import snapshot_digest
 
