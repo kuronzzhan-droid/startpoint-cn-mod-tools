@@ -40,10 +40,12 @@ def launch(gate_path, state_path, args):
     state = {"stage": "queued", "launcherPid": os.getpid()}
 
     def publish(**updates):
+        if updates and all(state.get(key) == value for key, value in updates.items()):
+            return
         state.update(updates)
         pending = state_path.with_suffix(".tmp")
         pending.write_text(json.dumps(state), encoding="utf-8")
-        for _ in range(5):
+        for _ in range(20):
             try:
                 pending.replace(state_path)
                 return

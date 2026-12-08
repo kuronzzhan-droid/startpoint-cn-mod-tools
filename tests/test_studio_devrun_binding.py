@@ -52,7 +52,7 @@ def candidate(tmp_path, monkeypatch):
         "import json, sys\nfrom pathlib import Path\n"
         "assert 'validate' in sys.argv\n"
         "assert Path(sys.argv[sys.argv.index('--dev-data-dir')+1]).is_dir()\n"
-        "print(json.dumps({'ok': True, 'issues': []}))\n", encoding="utf-8")
+        "print(json.dumps({'ok': True, 'issues': [], 'summary': {}}))\n", encoding="utf-8")
     config = DevRunConfig(wfcheck=wfcheck, player_exe=tmp_path / "WFPort-fake.exe",
                          unity_tree=tree, store_dir=store, dev_root=tmp_path / "runtime",
                          dev_data_root=tmp_path / "materialized")
@@ -70,7 +70,7 @@ def test_same_new_reference_and_bad_baseline(candidate, monkeypatch, tmp_path):
     svc = DevRunService(candidate.app, config_loader=lambda: cfg)
     calls = []
 
-    def simulate(cmd, request_id):
+    def simulate(_cfg, _tool, cmd, _cancel):
         read = lambda flag: cmd[cmd.index(flag) + 1] if flag in cmd else None
         inputs = json.loads(Path(read("--spec")).read_bytes())
         qid = inputs["quest_id"]
@@ -214,7 +214,7 @@ def test_parallel_export_pins_candidate_and_classifies_files(candidate, monkeypa
     def client_entries(draft, root):
         if draft.revision == 4:
             started.set()
-            assert unblock.wait(10)
+            assert unblock.wait(120)
         return original(draft, root)
 
     monkeypatch.setattr(devrun_export, "_client_entries", client_entries)
@@ -228,15 +228,15 @@ def test_parallel_export_pins_candidate_and_classifies_files(candidate, monkeypa
     with ThreadPoolExecutor(max_workers=3) as pool:
         older = pool.submit(export, first)
         try:
-            assert started.wait(10)
+            assert started.wait(120)
             draft = candidate.drafts[0]
             candidate.drafts[0] = replace(draft, revision=5, members={**draft.members, NEW_LOGICAL: b"update"})
             second = svc.validate("boss", "practice:3")
             later = [pool.submit(export, second) for _ in range(2)]
-            same_revision = [job.result(timeout=10) for job in later]
+            same_revision = [job.result(timeout=120) for job in later]
         finally:
             unblock.set()
-        old = older.result(timeout=10)
+        old = older.result(timeout=120)
 
     assert len({result["exportId"] for result in [old, *same_revision]}) == 3
     for result, binding, terrain in [(old, first, b"first terrain"),

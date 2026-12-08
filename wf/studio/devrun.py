@@ -278,7 +278,7 @@ def _compile_formal_character(app, kind, canonical_id, store, changeset, *, unit
     desired: dict[str, bytes] = {}
     member_before: dict[str, str] = {}
     servers, server_before = {}, {}
-    trial = None
+    trial, base_inputs = None, {}
     if changeset and (changeset.get("changes") or unity_base is not None):
         server_dir = getattr(app, "server_dir", None)
         members, servers, server_before, _, _ = compile_draft(
@@ -319,9 +319,7 @@ def _compile_formal_character(app, kind, canonical_id, store, changeset, *, unit
         kind, canonical_id, draft_name, (changeset or {}).get("revision"), desired, servers, server_before,
         member_before=member_before, base_version=str(getattr(app.source, "version", "")),
         trial=trial, server_inputs=server_before,
-        base_inputs=unity_base.snapshot(
-            {name.split("/", 1)[1] for name in changeset["characterAuthoring"].get("baseInputs", {})}
-        ),
+        base_inputs=base_inputs,
     )
 
 
@@ -791,7 +789,7 @@ class DevRunService:
             raise DraftError("spec.quest_category 必须是类别编号或名称")
         category = quest_category(raw_category)
         if category == 0:
-            raise DraftError("共同决战暂不支持数值预演和游戏内试战")
+            raise DraftError("spec.quest_category 无效：共同决战仅支持校验和导出")
         if ((isinstance(category, int) and not 1 <= category <= 2_147_483_647)
                 or (isinstance(category, str) and not re.fullmatch(r"[A-Za-z][A-Za-z_-]*", category.strip()))):
             raise DraftError("spec.quest_category 无效")
@@ -1061,7 +1059,7 @@ class DevRunService:
     @staticmethod
     def _check_boss_quest(kind, canonical_id, spec):
         if kind == "boss" and canonical_id.startswith("hard_multi:") and spec["quest_category"] in (7, "7"):
-            raise DraftError("共同决战暂不支持数值预演和游戏内试战")
+            raise DraftError("共同决战仅支持校验和导出")
 
     def _make_job_room(self, *, evict=True):
         if len(self._jobs) < _JOBS_MAX:
@@ -1175,7 +1173,7 @@ class DevRunService:
         draft, candidate, trial_specs, effective_equipment = None, None, {}, None
         chars = self.app.character_list()
         if character_id:
-            cid, _, changeset = _resolve_subject(self.app, "character", character_id)
+            cid, store, changeset = _resolve_subject(self.app, "character", character_id)
             if changeset and "characterAuthoring" in changeset:
                 from .devrun_base import open_unity_base
                 from .devrun_character import effective_party

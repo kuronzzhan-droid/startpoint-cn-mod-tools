@@ -289,7 +289,7 @@ if "validate" in a:
 else:
     spec = json.loads(Path(option("--spec")).read_bytes())
     cid = spec["party"]["characters"][0]["id"]
-    print(json.dumps({"ok": True, "runs": [
+    print(json.dumps({"ok": True, "summary": {}, "runs": [
         {"seed": seed, "byCharacter": [{"characterId": cid, "totalDamage": 1}]}
         for seed in option("--seed-list").split(",")]}))
 """, encoding="utf-8")

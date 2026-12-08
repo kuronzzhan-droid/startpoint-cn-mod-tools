@@ -1,5 +1,4 @@
 """Isolated stand-in for the shared gate. Its Player is an ordinary Python script."""
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -79,10 +78,11 @@ def _acquire(label):
 def wait(label, *, player=False):
     assert player
     (WS / "resource-checked").touch()
-    resource_command = WS / "resource-command.json"
-    if resource_command.is_file():
-        code = json.loads(resource_command.read_text(encoding="utf-8"))
-        subprocess.run([sys.executable, "-B", "-c", code], check=True)
+    if (WS / "resource-command.json").is_file():
+        child = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(240)"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (WS / "resource-pid").write_text(str(child.pid), encoding="ascii")
+        child.wait()
     while (WS / "block-resource").exists():
         time.sleep(0.02)
 

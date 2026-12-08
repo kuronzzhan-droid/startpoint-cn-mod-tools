@@ -10,7 +10,7 @@ import wf_quest_lib as codec
 from test_boss_behavior_stage import packed
 from test_boss_model import row
 from test_studio_boss_checks import request as shared_request
-from test_studio_devrun_binding import HeldGate
+from test_studio_devrun import _wait_job, _write_fake_gate
 from test_studio_devrun_export import put
 from test_studio_stage_activity import activity, compose, PATH, QUEST as ADVENT_ID, SELECTOR
 from test_studio_stage_draft import app, CREATE, FIRST, send
@@ -128,13 +128,13 @@ def rig(app, base, tmp_path, monkeypatch):
     streaming.mkdir(parents=True)
     with ZipFile(streaming / "bundle.zip", "w"), ZipFile(streaming / "wf-fullflow-supplement.zip", "w"):
         pass
-    wfcheck, player = tmp_path / "check.py", tmp_path / "fake_player.py"
+    wfcheck, player = tmp_path / "check.py", tmp_path / "WFPort-fake.exe"
     wfcheck.write_text(FAKE_WFCHECK, encoding="utf-8")
     player.write_text(FAKE_PLAYER, encoding="utf-8")
-    config = DevRunConfig(wfcheck=wfcheck, player_exe=player, store_dir=store,
+    gate = _write_fake_gate(tmp_path, cap=1, real=1)
+    config = DevRunConfig(wfcheck=wfcheck, player_exe=player, store_dir=store, unity_gate=gate / "unity_gate.py",
                           unity_tree=unity_tree, dev_root=tmp_path / "runtime", dev_data_root=tmp_path / "data")
-    gate = HeldGate(tmp_path / "fake-slot")
-    svc = DevRunService(app, config_loader=lambda: config, gate_factory=lambda _: gate)
+    svc = DevRunService(app, config_loader=lambda: config, poll_interval=.05)
     app.devrun.service = svc
     output = tmp_path / "exports"
     monkeypatch.setattr(devrun_export, "EXPORT_ROOT", output)
@@ -177,9 +177,8 @@ def test_native_mapping_and_one_candidate_across_tools(rig, kind, category, tabl
         assert [run["seed"] for run in simulated["runs"]] == ["a", "b", "c"]
         assert simulated["summary"]["files"] == validated["summary"]["files"]
         job = post(rig, "battle", {**ref, "spec": spec(category, quest)})
-        rig.gate.resume.set()
-        assert rig.gate.released.wait(10)
-        finished = rig.app.devrun.service.get_job(job["id"])
+        (rig.gate / "real").write_text("0", encoding="utf-8")
+        finished = _wait_job(rig.app.devrun.service, job, "completed", "failed")
         assert finished["status"] == "completed", finished
         assert binding(job) == binding(finished) == binding(validated)
         assert finished["entry"] == entry
@@ -287,9 +286,8 @@ def test_server_drift_after_queue_blocks_fake_player(rig):
     job = post(rig, "battle", {**ref, "spec": spec(7, int(ADVENT_ID))})
     target = rig.app.server_dir / "assets/clear_reward.json"
     target.write_bytes(target.read_bytes() + b"\n")
-    rig.gate.resume.set()
-    assert rig.gate.released.wait(10)
-    finished = rig.app.devrun.service.get_job(job["id"])
+    (rig.gate / "real").write_text("0", encoding="utf-8")
+    finished = _wait_job(rig.app.devrun.service, job, "completed", "failed")
     assert finished["status"] == "failed"
     assert "assets/clear_reward.json" in finished["error"]
     assert not Path(finished["resultPath"]).exists()

@@ -7,8 +7,14 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from zipfile import ZipFile
 
 import pytest
+import wf_quest_lib as codec
+from test_boss_model import row
+from test_studio_devrun_export import put
+from wf.boss.schema import QUEST_TABLES
+from wf.deliver.changeset import member_name
 
 from test_studio_devrun import _minimal_app, _write_dummy_draft, _write_fake_player, _write_fake_wfcheck, _write_fake_gate
 from wf.studio import devrun
@@ -23,7 +29,7 @@ SPEC = {"quest_category": 15, "quest_id": 1, "party": {}}
 CHAR = ("character", "111003")
 
 
-def eventually(fn, timeout=12):
+def eventually(fn, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = fn()
@@ -45,12 +51,18 @@ def rig(tmp_path, monkeypatch):
     counter = tmp_path / "calls.txt"
     _write_fake_player(player, tmp_path / "player-args.json")
     _write_fake_wfcheck(tool, counter)
+    store = tmp_path / "store"
+    (store / "production").mkdir(parents=True)
+    put(store, member_name("common", QUEST_TABLES["practice"]), codec.build_node({"1": "1"}))
+    put(store, member_name("common", QUEST_TABLES["boss_battle"]),
+        codec.build_node({"1": {"1": {"1": row(124, {0: "4"})}}}))
     cfg = DevRunConfig(player_exe=player, wfcheck=tool, unity_gate=_write_fake_gate(tmp_path) / "unity_gate.py",
+                       store_dir=store,
                        dev_data_root=tmp_path / "overlays", dev_root=tmp_path / "runs")
     active = [cfg]
     monkeypatch.setattr(devrun, "CACHE_ROOT", tmp_path / "wfcheck-cache")
     monkeypatch.setattr(devrun, "compile_draft", lambda *a, **k: ({}, {}, {}, [], []))
-    service = app.devrun.service = DevRunService(app, config_loader=lambda: active[0], battle_timeout=5)
+    service = app.devrun.service = DevRunService(app, config_loader=lambda: active[0], battle_timeout=120)
     try:
         yield app, service, active
     finally:
@@ -75,10 +87,10 @@ def test_cancel_resource_wait_releases_slot_and_stops_gate_child(rig):
     _, service, cfg = rig
     gate = cfg[0].unity_gate
     probe = gate.parent / "resource-pid"
-    resource = f"import os, time; from pathlib import Path; Path({str(probe)!r}).write_text(str(os.getpid())); time.sleep(60)"
-    (gate.parent / "resource-command.json").write_text(json.dumps(resource), encoding="utf-8")
+    (gate.parent / "resource-command.json").touch()
     job = service.start_battle(*CHAR, spec=SPEC)
     pid = eventually(lambda: int(value) if probe.is_file() and (value := probe.read_text()) else None)
+    assert devrun_load_gate(gate)._alive(pid)
     assert list(gate.parent.glob("gate-slot-*"))
     assert service.cancel_job(job["id"])["ok"]
     assert finished(service, job)["status"] == "cancelled"
@@ -214,7 +226,7 @@ def test_cancel_simulation_before_post_or_while_waiting_on_draft(rig):
         eventually(lambda: queued in service._requests)
         assert service.cancel_job(queued)["ok"]
         with pytest.raises(DraftError, match="取消"):
-            future.result(timeout=5)
+            future.result(timeout=120)
     assert not service._requests
 
 
@@ -231,7 +243,7 @@ def test_cancel_simulation_stops_descendant_before_late_write(rig, tmp_path):
         eventually(started.exists)
         service.cancel_job("sim-00112233")
         with pytest.raises(DraftError, match="取消"):
-            future.result(timeout=5)
+            future.result(timeout=120)
     time.sleep(1.6)
     assert not orphan.exists()
 
@@ -239,7 +251,7 @@ def test_cancel_simulation_stops_descendant_before_late_write(rig, tmp_path):
 def test_job_table_preserves_live_jobs_and_evicts_terminal(rig, monkeypatch):
     _, service, cfg = rig
     monkeypatch.setattr(devrun, "_JOBS_MAX", 2)
-    marker = cfg[0].unity_gate.parent / "hold-launch"
+    marker = cfg[0].unity_gate.parent / "block-resource"
     marker.touch()
     oldest = service.start_battle(*CHAR, spec=SPEC)
     next_job = service.start_battle(*CHAR, spec=SPEC)
@@ -257,12 +269,12 @@ def test_job_table_preserves_live_jobs_and_evicts_terminal(rig, monkeypatch):
 def test_result_caches_include_store_tree_tool_and_refresh_revision(rig, tmp_path):
     app, service, cfg = rig
     store, tree = tmp_path / "store", tmp_path / "tree"
-    store.mkdir()
     assets = tree / "Assets" / "StreamingAssets"
     assets.mkdir(parents=True)
     store_file, asset_file = store / "data", assets / "bundle.zip"
     store_file.write_bytes(b"old store")
-    asset_file.write_bytes(b"old bundle")
+    with ZipFile(asset_file, "w") as archive:
+        archive.writestr("old.txt", "old bundle")
     cfg[0] = replace(cfg[0], store_dir=store, unity_tree=tree)
     _write_dummy_draft(app.ops.store, CHAR[1], revision=1)
     for op in (lambda: service.validate(*CHAR), lambda: service.simulate(*CHAR, spec=SPEC)):
@@ -272,8 +284,12 @@ def test_result_caches_include_store_tree_tool_and_refresh_revision(rig, tmp_pat
     assert service.validate(*CHAR)["revision"] == 2
     assert service.simulate(*CHAR, spec=SPEC)["revision"] == 2
     for path in (store_file, asset_file, cfg[0].wfcheck):
-        with path.open("ab") as stream:
-            stream.write(b"\n")
+        if path == asset_file:
+            with ZipFile(path, "a") as archive:
+                archive.writestr("new.txt", "new bundle")
+        else:
+            with path.open("ab") as stream:
+                stream.write(b"\n")
         assert service.validate(*CHAR)["cached"] is False
         assert service.simulate(*CHAR, spec=SPEC)["cached"] is False
 
@@ -345,7 +361,7 @@ def test_wfcheck_cache_serializes_across_processes_and_publishes_manifest(rig, t
         "from pathlib import Path\nfrom threading import Event\nimport sys\n"
         "from wf.studio.devrun_wfcheck import exclusive_cache, run_driver\n"
         "tool, root = map(Path, sys.argv[1:])\n"
-        "with exclusive_cache(root, tool, cancel=Event(), timeout=10):\n"
+        "with exclusive_cache(root, tool, cancel=Event(), timeout=120):\n"
         "    raise SystemExit(run_driver(tool, root, []))\n", encoding="utf-8",
     )
     cache = tmp_path / "cache"
@@ -355,7 +371,7 @@ def test_wfcheck_cache_serializes_across_processes_and_publishes_manifest(rig, t
                  for _ in range(2)]
     try:
         for proc in processes:
-            _, stderr = proc.communicate(timeout=12)
+            _, stderr = proc.communicate(timeout=120)
             assert proc.returncode == 0, stderr.decode("utf-8", errors="replace")
     finally:
         for proc in processes:

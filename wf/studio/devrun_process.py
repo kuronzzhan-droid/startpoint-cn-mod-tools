@@ -33,6 +33,7 @@ class ProcessTree:
             )
             self._job.assign(self.proc.pid)
             self.proc.stdin.write("1" if options.get("text") else b"1")
+            self.proc.stdin.flush()
             if not control_pipe:
                 self.proc.stdin.close()
                 self.proc.stdin = None
@@ -159,4 +160,4 @@ if __name__ == "__main__":
     if window != "-":
         options = {"startupinfo": subprocess.STARTUPINFO(
             dwFlags=subprocess.STARTF_USESHOWWINDOW, wShowWindow=int(window))}
-    raise SystemExit(subprocess.call(command, stdin=None if control == "pipe" else subprocess.DEVNULL, **options))
+    raise SystemExit(subprocess.call(command, stdin=sys.stdin if control == "pipe" else subprocess.DEVNULL, **options))

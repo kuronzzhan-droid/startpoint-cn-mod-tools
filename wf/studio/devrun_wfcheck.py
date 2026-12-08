@@ -59,7 +59,8 @@ def inputs_fingerprint(cfg, tool: Path, baseline: str = "default") -> str:
         with os.scandir(directory) as iterator:
             entries = sorted(iterator, key=lambda entry: entry.name)
         for entry in entries:
-            info = entry.stat()
+            # Use the same metadata source on every scan, including on NTFS.
+            info = os.stat(entry.path)
             visit(entry.path, info)
             if entry.is_dir() and not entry.is_symlink() and not getattr(info, "st_file_attributes", 0) & 0x400:
                 scan(entry.path)

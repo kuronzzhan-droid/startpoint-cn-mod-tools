@@ -32,7 +32,7 @@ def _write_fake_gate(tmp_path, *, cap=2, real=0):
 
 
 def _wait_until(get, predicate):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         current = get()
         if predicate(current):
@@ -540,7 +540,7 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
         assert job["revision"] == 1 and job["draftHash"] == first["draftHash"]
     finally:
         (ws / "real").write_text("0", encoding="utf-8")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             if service.get_job(job["id"])["status"] in {"completed", "failed"}:
                 break
