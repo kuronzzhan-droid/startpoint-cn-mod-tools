@@ -35,7 +35,8 @@ class DevRunRoutes:
         subject_id = (query.get("id") or [""])[0]
         if not subject_id:
             return json_response({"last": None})
-        return json_response({"last": self.service.last_simulate(kind, subject_id)})
+        return json_response({"last": self.service.last_simulate(kind, subject_id, (query.get('category') or [''])[0],
+                                                                    (query.get('questId') or [''])[0])})
 
     def _subject(self, body: dict) -> tuple[str, str]:
         kind = str(body.get("kind") or "character").strip()
@@ -81,7 +82,11 @@ class DevRunRoutes:
     def battle(self, query, body):
         kind, subject_id = self._subject(body)
         spec = body.get("spec")
-        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec))
+        request_id = body.get("requestId")
+        if request_id is not None and (not isinstance(request_id, str)
+                                       or not re.fullmatch(r"job-[a-f0-9-]{8,40}", request_id)):
+            raise DraftError("无效的试战任务标识")
+        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec, request_id=request_id))
 
     def export(self, query, body):
         from .devrun_export import export_draft

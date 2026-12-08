@@ -63,7 +63,7 @@ counter.write_text(str(count), encoding="utf-8")
 if {delay!r} > 0:
     time.sleep({delay!r})
 argv = sys.argv[1:]
-cmd = argv[0]
+cmd = next((arg for arg in argv if arg in ("validate", "simulate")), "")
 def opt(flag, default=None):
     return argv[argv.index(flag) + 1] if flag in argv else default
 dev_dir = opt("--dev-data-dir")
@@ -232,7 +232,6 @@ def test_validate_and_simulate_routes_cache_and_c7050(tmp_path, monkeypatch):
     app.devrun.service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     # First validate executes fake_wfcheck; second hits cache.
@@ -284,7 +283,6 @@ def test_per_draft_single_flight_serializes_same_draft(tmp_path):
     service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     results = []
@@ -299,6 +297,62 @@ def test_per_draft_single_flight_serializes_same_draft(tmp_path):
     # Serialized: first executes wfcheck, second acquires lock after first finishes and hits cache!
     assert int(counter.read_text("utf-8")) == 1
     assert sorted(r["cached"] for r in results) == [False, True]
+
+
+def write_fake_gate(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "resource-gate.sh").touch()
+    gate = directory / "unity_gate.py"
+    gate.write_text(
+        """import os, sys
+from pathlib import Path
+WS = Path(__file__).parent
+GATE = WS / "resource-gate.sh"
+BASH = sys.executable
+SLOTS = 2
+
+def _cap():
+    return int((WS / "gate-cap").read_text()) if (WS / "gate-cap").is_file() else SLOTS
+
+def _gpu_slot(path):
+    return path.is_file()
+
+def _acquire(label):
+    import time
+    queue = WS / "queue"
+    queue.mkdir(exist_ok=True)
+    ticket = queue / f"{time.time_ns()}-{label}"
+    ticket.touch()
+    try:
+        while True:
+            if min(queue.iterdir()) == ticket and sum(_gpu_slot(WS / f"gate-slot-{i}") for i in range(SLOTS)) < _cap():
+                for i in range(SLOTS):
+                    slot = WS / f"gate-slot-{i}"
+                    try:
+                        with slot.open("x") as fp:
+                            fp.write(f"{os.getpid()} {label} (launcher waiting)\\n")
+                        return None, slot
+                    except FileExistsError:
+                        continue
+            time.sleep(0.02)
+    finally:
+        ticket.unlink()
+
+def wait(label, player=False):
+    import subprocess
+    assert player
+    assert _Orig([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).wait() == 0
+
+def wait_175():
+    import time
+    while (WS / "hold-launch").exists():
+        time.sleep(0.02)
+
+def no_focus_kwargs():
+    return {}
+""", encoding="utf-8",
+    )
+    return gate
 
 
 def test_battle_queue_gate_launch_and_exception_handling(tmp_path):
@@ -323,8 +377,7 @@ def test_battle_queue_gate_launch_and_exception_handling(tmp_path):
     app.devrun.service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=slot_dir, slots=2, skip_resource_gate=True),
-        poll_interval=0.05,
+        gate_factory=lambda c: UnityGateAdapter(write_fake_gate(slot_dir)),
     )
 
     spec = {"quest_category": 15, "quest_id": 1, "party": {"characters": [{"id": 111003}], "unison_characters": [], "equipments": [], "ability_soul_ids": []}}
@@ -382,7 +435,6 @@ def test_missing_config_returns_clear_error_and_status(tmp_path):
     app.devrun.service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     st = json.loads(app.dispatch("GET", "/api/devrun/status", {}).body)
