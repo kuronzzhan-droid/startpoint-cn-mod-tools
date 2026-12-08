@@ -4,7 +4,28 @@ from __future__ import annotations
 import re
 
 from .devrun import DevRunConfigError, DevRunService
+from .devrun_candidate import DevRunInputError
 from .drafts import DraftError
+
+
+def _binding(body):
+    revision = body.get("revision")
+    if revision is not None and (type(revision) is not int or revision < 0):
+        raise DraftError("revision 必须是非负整数")
+    draft_hash = body.get("draftHash")
+    if draft_hash is not None and (not isinstance(draft_hash, str)
+                                   or not re.fullmatch(r"[0-9a-f]{64}", draft_hash)):
+        raise DraftError("draftHash 必须是 SHA-256")
+    return {"revision": revision, "draft_hash": draft_hash}
+
+
+def _query_revision(query):
+    revision = (query.get("revision") or [None])[0]
+    if revision is None:
+        return None
+    if not re.fullmatch(r"[0-9]{1,16}", revision):
+        raise DraftError("revision 必须是非负整数")
+    return int(revision)
 
 
 class DevRunRoutes:
@@ -18,16 +39,18 @@ class DevRunRoutes:
             return json_response(fn())
         except DevRunConfigError as exc:
             return json_response(exc.payload(), exc.status)
+        except DevRunInputError as exc:
+            return json_response(exc.payload(), 400)
 
     def status(self, query):
         from .server import json_response
         return json_response(self.service.status())
 
     def presets(self, query):
-        from .server import json_response
         character_id = (query.get("characterId") or [None])[0]
         element = (query.get("element") or [None])[0]
-        return json_response(self.service.presets(character_id=character_id, element=element))
+        return self._run(lambda: self.service.presets(character_id=character_id, element=element,
+                                                      revision=_query_revision(query)))
 
     def last_simulate(self, query):
         from .server import json_response
@@ -57,6 +80,7 @@ class DevRunRoutes:
             no_l2=bool(body.get("noL2") or body.get("no_l2")),
             no_l3=bool(body.get("noL3") or body.get("no_l3")),
             force=body.get("force") is True,
+            **_binding(body),
         ))
 
     def simulate(self, query, body):
@@ -66,8 +90,19 @@ class DevRunRoutes:
         seed_list = body.get("seedList") or body.get("seed_list")
         if seed_list is not None and not isinstance(seed_list, list):
             raise DraftError("seedList 必须是数组")
-        baseline_dir = str(body.get("baselineDir") or body.get("baseline_dir") or "default")
+        baseline_dir = body.get("baselineDir", body.get("baseline_dir", "default"))
+        if baseline_dir is None:
+            baseline_dir = "default"
+        if not isinstance(baseline_dir, str):
+            raise DraftError("baselineDir 必须是字符串")
         request_id = body.get("requestId") or body.get("request_id")
+        baseline_hash = body.get("baselineDraftHash")
+        if baseline_hash is not None and (not isinstance(baseline_hash, str)
+                                          or not re.fullmatch(r"[0-9a-f]{64}", baseline_hash)):
+            raise DraftError("baselineDraftHash 必须是 SHA-256")
+        baseline_character = body.get("baselineCharacterId")
+        if baseline_character is not None and not re.fullmatch(r"[1-9][0-9]{0,9}", str(baseline_character)):
+            raise DraftError("baselineCharacterId 必须是现有角色 ID")
         return self._run(lambda: self.service.simulate(
             kind,
             subject_id,
@@ -76,22 +111,23 @@ class DevRunRoutes:
             seed_list=seed_list,
             baseline_dir=baseline_dir,
             request_id=str(request_id) if request_id else None,
+            baseline_quest=body.get("baselineQuest"),
+            baseline_hash=baseline_hash,
+            baseline_character=str(baseline_character) if baseline_character is not None else None,
+            **_binding(body),
         ))
 
     def battle(self, query, body):
         kind, subject_id = self._subject(body)
         spec = body.get("spec")
-        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec))
+        return self._run(lambda: self.service.start_battle(kind, subject_id, spec=spec, **_binding(body)))
 
     def export(self, query, body):
         from .devrun_export import export_draft
         kind, subject_id = self._subject(body)
-        revision = body.get("revision")
-        if revision is not None and (type(revision) is not int or revision < 0):
-            raise DraftError("revision 必须是非负整数")
         try:
             return self._run(lambda: export_draft(
-                self.app, self.service.config(), kind, subject_id, revision=revision))
+                self.app, self.service.config(), kind, subject_id, **_binding(body)))
         except (ValueError, OSError) as exc:
             raise DraftError(str(exc)) from exc
 

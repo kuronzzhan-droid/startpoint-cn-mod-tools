@@ -313,7 +313,8 @@ def test_character_clone_and_skill_template_compile_together(clone_env, monkeypa
     assert row[0] == CODE and row[8] == NEW_KEY
     assert NEW_KEY in codec.parse_node(members["common", ACTION])
     assert CODE in codec.parse_node(members["common", ACTION])  # clone's original row remains intact.
-    assert len(servers) == len(preimages) == 6
+    assert len(servers) == len(preimages) == 5
+    assert "cdndata/character_text_rank_p5b.json" not in servers
     assert {change["kind"] for change in changes} == {"character_clone", "skill_template"}
     assert all(store.read_file(NEW, entry["draft"]) is not None for entry in clone_file_entries)
     assert source.view.files == before and not any(check.get("blocking") for check in checks)

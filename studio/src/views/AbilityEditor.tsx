@@ -14,7 +14,7 @@ import {
 } from "../clientProfile";
 import { CapChip } from "./ClientProfile";
 import {
-  buildRequest, deleteRow, EMPTY_PENDING, entryId, insertRow, isAwake, moveRow, Pending, pendingCount, setCell,
+  buildRequest, characterTextSections, deleteRow, EMPTY_PENDING, entryId, insertRow, isAwake, moveRow, Pending, pendingCount, setCell,
   sharedId, tierLocked, tierOps, touches, workingRows,
 } from "./abilityModel";
 
@@ -104,7 +104,7 @@ export function useAbilityWorkspace(cid: string, enabled = true): AbilityWorkspa
         () => { if (id === lintSeq.current) { setLint(null); setLinting(false); } });
     }, 450);
     return () => clearTimeout(timer);
-  }, [pending.custom, pending.text, pending.leaderName]);
+  }, [pending.custom, pending.text, pending.identityText, pending.leaderName, state]);
 
   useEffect(() => {
     if (!message || message.kind !== "info") return;
@@ -223,7 +223,8 @@ export function lintSections(p: Pending): AbilityTextSections | null {
     else (sections.custom_ability_string ??= {})[c.key] = { old: c.old ?? "", new: c.new };
   }
   for (const t of p.text) ((sections.action_skill ??= {})[t.level] ??= {})[t.column] = { old: t.old, new: t.new };
-  if (p.leaderName) sections.character_text = { "10": p.leaderName };
+  const characterText = characterTextSections(p);
+  if (characterText) sections.character_text = characterText;
   return Object.keys(sections).length ? sections : null;
 }
 
@@ -232,6 +233,7 @@ export function editedLocations(p: Pending): Set<string> {
   const out = new Set<string>();
   for (const c of p.custom) out.add(`${c.section}.${c.key}`);
   for (const t of p.text) out.add(`action_skill.${t.level}.${t.column}`);
+  for (const column of Object.keys(characterTextSections(p) ?? {})) out.add(`character_text.${column}`);
   return out;
 }
 
@@ -540,7 +542,7 @@ function CellInput({ label, hint, index, value, base, text, bare, problem, disab
   const changed = base !== undefined && value !== base;
   const commit = () => { if (local !== value) onCommit(local); };
   const input = (
-    <input class={"cell" + (changed ? " changed" : "") + (text ? " text" : "") + (problem ? " problem" : "")} value={local} aria-label={label || `c${index}`}
+    <input data-devrun-column={index} class={"cell" + (changed ? " changed" : "") + (text ? " text" : "") + (problem ? " problem" : "")} value={local} aria-label={label || `c${index}`}
       disabled={disabled}
       title={changed ? `改动前：${base === "" ? "（空）" : base}` : text ? "玩家可见文本：在「文案」页改" : `c${index}`}
       onInput={(e) => setLocal((e.target as HTMLInputElement).value)}

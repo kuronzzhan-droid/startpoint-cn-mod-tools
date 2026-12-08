@@ -416,7 +416,13 @@ export interface PortraitInfo {
   notes: string[];
 }
 
+export interface SpeechReplacement {
+  changeId: string;
+  row: number;
+}
+
 export interface VoiceLine {
+  draftSpeechRow?: number;
   constraint?: string;
   evoLevel?: string;
   voice: string | null;
@@ -522,11 +528,12 @@ export const drafts = {
     notify(cid, post<WriteResult>(`/api/drafts/${cid}/portrait`, body)),
   checkPixel: (cid: string, body: unknown) => post<PixelCheckResult>(`/api/drafts/${cid}/pixel`, { ...(body as object), dryRun: true }, { readonly: true }),
   savePixel: (cid: string, body: unknown) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/pixel`, body)),
-  addSpeech: (cid: string, rows: string[][]) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/speech`, { rows })),
+  addSpeech: (cid: string, rows: string[][], replace?: SpeechReplacement) =>
+    notify(cid, post<WriteResult>(`/api/drafts/${cid}/speech`, { rows, replace })),
   saveVoice: (cid: string, body: { voice: string; audio: string; filename: string }) =>
     notify(cid, post<WriteResult>(`/api/drafts/${cid}/voice`, body)),
   revert: (cid: string, change: string) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/changes/${change}/revert`, {})),
-  save: (cid: string) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/save`, {})),
+  save: (cid: string, expectedRevision?: number) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/save`, { expectedRevision })),
 };
 
 // ---------------------------------------------------------------------------
@@ -696,7 +703,7 @@ export interface HouseRuleState {
 
 export interface TextField {
   translation?: import("./abilityGlossary").TranslationSource;
-  surface: "action_skill" | "desc_override" | "custom_ability_string";
+  surface: "character_text" | "action_skill" | "desc_override" | "custom_ability_string";
   location: string;
   key: string;
   value: string;
@@ -706,6 +713,9 @@ export interface TextField {
   enhancement: boolean;
   tier?: string;
   field?: "c0" | "c1";
+  column?: "0" | "3";
+  label?: string;
+  clientMirror?: string | null;
   /** Exact slot label of a desc_override (desc_override_<slot row c0>), or 「未挂接」. */
   slot?: string;
   /** Slot main-limit: all rows / some rows / none (ability c1 ≠ true). */
@@ -733,6 +743,7 @@ export interface OverrideSlot {
   main: "all" | "some" | "none";
   owners: string[];
   rows: number;
+  overrideSources: { fromLevel: number; key: string | null; value: string | null }[];
 }
 
 export interface TextPanel {

@@ -254,7 +254,49 @@ export type BehaviorRequest =
       intervalFrames?: number; damageMultiplier?: number; trialThreshold?: number };
 
 /** Every request the boss draft endpoint accepts (one operation per POST). */
-export type AnyBossRequest = BossRequest | TerrainRequest | ShopWeaponRequest | BehaviorRequest;
+export type AnyBossRequest = BossRequest | TerrainRequest | ShopWeaponRequest | BehaviorRequest | StageRequest;
+
+export type StageOperation = "stage_encounter" | "stage_phases" | "stage_objects" | "stage_rewards"
+  | "stage_shop" | "stage_practice" | "stage_activity";
+
+export type StageRequest = { operation: "create_stage" }
+  | { operation: StageOperation; expectedRevision: number; spec: Record<string, unknown> };
+
+export type StageRule = RuleResult & { logical?: string; path?: (string | number)[]; kind?: string;
+  states?: string[]; transitions?: { from: string; to: string; kind: string }[];
+  supportedEdits?: string[] };
+
+export interface StageEntry {
+  questId: string; selector: string; category: number;
+  questPath?: string[]; eventId?: string; sourceTier?: string;
+  name?: string; folderName?: string; spec?: { folderId: string; sourceQuestId: string; name: string };
+}
+
+export function stageEntryQuest(entry: StageEntry | null) {
+  if (!entry || !/^[0-9]{1,10}$/.test(entry.questId)) return undefined;
+  const questId = Number(entry.questId);
+  if (questId < 1 || questId > 2147483647) return undefined;
+  const kind = ({ 2: "boss_battle", 7: "advent_event", 15: "practice", 26: "hard_multi" } as Record<number, string>)[entry.category];
+  if (!kind) return undefined;
+  return { quest_category: entry.category, quest_id: questId, kind, selector: entry.selector,
+    name: entry.name || entry.spec?.name || entry.questId };
+}
+
+export interface StageRead {
+  questId: string;
+  boss: null;
+  allocation: { quest: string; fieldData: string; field: string; zone: string; boss: string;
+    terrain: string; reward: string; resourceNamespace: string };
+  checks: StageRule[];
+  changeset: Changeset;
+  encounter: { fieldData: string; field: string; zone: string; level: number;
+    recommendedElement: number; cooperative: boolean; waveMap: Record<string, string>;
+    zoneRows: { path: string[]; row: string[] }[]; enemies: (BossEnemy & { origin: "native" | "custom" })[]; terrain: TerrainDoc } | null;
+  practice: StageEntry | null;
+  activity: StageEntry | null;
+  shop: { categoryId?: string; productIds?: string[] } | null;
+  rewards: { score?: Record<string, string>; rare?: Record<string, string> };
+}
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Point2 { x: number; y: number }
@@ -343,9 +385,12 @@ export interface WeaponIcons {
 export interface SectionResponse<T> { questId: string; section: string; data: T; checks: RuleResult[]; runtime: string }
 
 export interface BossAllocation {
-  event: string;
+  event?: string;
   quest: string;
-  node: string;
+  node?: string;
+  field?: string;
+  boss?: string;
+  terrain?: string;
   zone: string;
   fieldData: string;
   reward: string;
@@ -452,6 +497,7 @@ export const boss = {
   templates: () => get<BossTemplates>("/api/boss/templates"),
   options: () => get<BossOptions>("/api/boss/options"),
   read: (quest: string, signal?: AbortSignal) => get<BossRead>(`/api/boss/${enc(quest)}`, signal),
+  stage: (quest: string, signal?: AbortSignal) => get<StageRead>(`/api/boss/${enc(quest)}`, signal),
   drafts: () => get<{ drafts: BossDraftSummary[] }>("/api/boss/drafts"),
   draft: (quest: string) => get<DraftView>(`/api/boss/drafts/${enc(quest)}`),
   /** Read-only candidate sub-model with this quest's draft replayed; `rev` identifies the draft revision being displayed. */
@@ -466,22 +512,23 @@ export const boss = {
     announce(result.questId);
     return result;
   },
-  save: async (quest: string) => {
-    const result = await post<{ status: DraftStatus }>(`/api/boss/drafts/${enc(quest)}/save`, {});
+  save: async (quest: string, expectedRevision?: number) => {
+    const result = await post<{ status: DraftStatus }>(`/api/boss/drafts/${enc(quest)}/save`, { expectedRevision });
     announce(quest);
     return result;
   },
-  revert: async (quest: string, change: string) => {
-    const result = await post<{ status: DraftStatus }>(`/api/boss/drafts/${enc(quest)}/changes/${change}/revert`, {});
+  revert: async (quest: string, change: string, expectedRevision?: number) => {
+    const result = await post<{ status: DraftStatus }>(`/api/boss/drafts/${enc(quest)}/changes/${change}/revert`, { expectedRevision });
     announce(quest);
     return result;
   },
 };
 
 /** 「本次修改」 adapter of one boss draft (canonical quest id from the backend). */
-export function bossSubject(quest: string): DraftSubject {
+export function bossSubject(quest: string, expectedRevision?: number): DraftSubject {
   return {
     id: quest, key: bossKey(quest), deliveries: bossDeliveries,
-    get: () => boss.draft(quest), save: () => boss.save(quest), revert: (change) => boss.revert(quest, change),
+    get: () => boss.draft(quest), save: () => boss.save(quest, expectedRevision),
+    revert: (change) => boss.revert(quest, change, expectedRevision),
   };
 }

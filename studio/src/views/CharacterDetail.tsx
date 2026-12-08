@@ -1,12 +1,12 @@
 import { lazyView } from "../lazyView";
 import { Loading } from "./Loading";
 import { TranslationBadge } from "./TranslationBadge";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { AbilityGroup, AbilityRow, api, CharacterDetail, ColumnLabel, onDraftChange } from "../api";
 import { parseIssueRowKey, ValidationIssue } from "../devrunApi";
 import { href, Route } from "../router";
-import { Avatar, Drawer, ElementBadge, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
-import { ChangesPanel, useDraft } from "./Changes";
+import { Avatar, Drawer, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
+import { ChangesPanel, characterSubject, useDraft } from "./Changes";
 import type { PixelSub } from "./PixelGroup";
 import { InfoTip, useDeliveries } from "./Delivery";
 import { deviceCell, sameDraft } from "./DeviceResult";
@@ -15,6 +15,10 @@ import { pendingCount } from "./abilityModel";
 import { AttachControl, SkillTiers, slotOf } from "./KeyTools";
 import { CharacterProfileBadge, ProgramCapChip } from "./ClientProfile";
 import { DevRunDock, useIsNarrowDock } from "./devrun/DevRunDock";
+import type { AuthoringChangeset } from "../characterAuthoringApi";
+import { authoringIssue } from "./characterAuthoring/issues";
+
+const CharacterCreate = lazyView(() => import("./CharacterCreate"), "CharacterCreate");
 
 const AssetsTab = lazyView(() => import("./AssetsTab"), "AssetsTab");
 const PixelGroup = lazyView(() => import("./PixelGroup"), "PixelGroup");
@@ -53,44 +57,76 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
   const [detail, setDetail] = useState<CharacterDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const drawer = tab === "changes" || tab === "assets" ? tab : null;
-  const [lastGroup, setLastGroup] = useState<[string, string?]>(["ability"]);
-  const [group, groupSub] = drawer ? lastGroup
-    : GROUPS.some((g) => g.id === tab) ? [tab!, sub] : LEGACY[tab ?? ""] ?? ["ability"];
-  useEffect(() => { if (!drawer) setLastGroup([group, groupSub]); }, [group, groupSub, drawer]);
   const draft = useDraft(id);
+  const document = draft.view?.changeset as AuthoringChangeset | null | undefined;
+  const formal = document?.characterAuthoring;
+  const [lastGroup, setLastGroup] = useState<[string, string?]>(["ability"]);
+  const groups = formal ? [
+    { id: "authoring", label: "角色草稿" },
+    ...GROUPS.filter((g) => detail || g.id === "voice"),
+  ] : GROUPS;
+  const [wantedGroup, wantedSub] = drawer ? lastGroup
+    : tab === "authoring" && formal ? [tab, sub]
+    : GROUPS.some((g) => g.id === tab) ? [tab!, sub] : LEGACY[tab ?? ""] ?? [formal ? "authoring" : "ability"];
+  const media = formal && (wantedGroup === "portrait" || wantedGroup === "pixel");
+  const group = formal && !detail && wantedGroup !== "voice" && !media ? "authoring" : wantedGroup;
+  const groupSub = media ? "media" : wantedSub;
+  useEffect(() => { if (!drawer) setLastGroup([group, groupSub]); }, [group, groupSub, drawer]);
   const workspace = useAbilityWorkspace(id, GROUPS.find((g) => g.id === group)?.ability ?? false);
   const built = useDeliveries(id);
   const narrowDock = useIsNarrowDock();
   const [devrunOpen, setDevrunOpen] = useState(false);
-  const [highlight, setHighlight] = useState<{ table: string; key: string; rowIndex: number | null; level: string | null; seq: number } | null>(null);
+  const [highlight, setHighlight] = useState<{
+    table?: string; key?: string; rowIndex?: number | null; level?: string | null; column?: string;
+    field?: string; seq: number;
+  } | null>(null);
+  const mainCol = useRef<HTMLDivElement>(null);
   const link = (g: string, s?: string): Route => ({ work: "content", shop: "characters", id, tab: g, sub: s });
 
   useEffect(() => {
     if (!highlight) return;
     let cancelled = false;
     let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    let marked: Element | null = null;
     const applyHighlight = () => {
       if (cancelled) return;
-      document.querySelectorAll(".devrun-highlight").forEach((el) => el.classList.remove("devrun-highlight"));
+      const root = mainCol.current;
+      if (!root) return;
       const esc = (v: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(v) : v.replace(/"/g, '\\"'));
-      const baseSel = `[data-devrun-table="${esc(highlight.table)}"][data-devrun-key="${esc(highlight.key)}"]`;
       let target: Element | null = null;
-      if (highlight.level) {
-        target = document.querySelector(`${baseSel}[data-devrun-level="${esc(highlight.level)}"]`);
+      if (highlight.field) {
+        const find = (field: string) => root.querySelector(`[data-authoring-field="${esc(field)}"]`);
+        target = find(highlight.field);
+        if (!target && attempts >= 24) {
+          const segments = highlight.field.split(".");
+          while (segments.length > 1 && !target) {
+            segments.pop();
+            target = find(segments.join("."));
+          }
+        }
+      } else if (highlight.table && highlight.key) {
+        const base = `[data-devrun-table="${esc(highlight.table)}"][data-devrun-key="${esc(highlight.key)}"]`;
+        const row = highlight.level ? `[data-devrun-level="${esc(highlight.level)}"]`
+          : highlight.rowIndex != null ? `[data-devrun-row="${highlight.rowIndex}"]` : "";
+        target = root.querySelector(base + row) ?? root.querySelector(base);
+        if (highlight.column) target = target?.querySelector(`[data-devrun-column="${esc(highlight.column)}"]`) ?? target;
       }
-      if (!target && highlight.rowIndex !== null) {
-        target = document.querySelector(`${baseSel}[data-devrun-row="${highlight.rowIndex}"]`);
-      }
-      if (!target) target = document.querySelector(baseSel);
       if (target) {
+        marked = target;
         target.classList.add("devrun-highlight");
+        const closed = target.closest<HTMLDetailsElement>("details:not([open])");
+        if (closed) closed.open = true;
+        const control = target.querySelector<HTMLElement>("input:not([disabled]), textarea, select") ??
+          (target instanceof HTMLElement && target.matches("input:not([disabled]), textarea, select") ? target : null);
+        control?.focus({ preventScroll: true });
         target.scrollIntoView({ block: "center" });
         return;
       }
-      if (attempts++ < 10) setTimeout(applyHighlight, 80);
+      if (attempts++ < 24) timer = setTimeout(applyHighlight, 80);
     };
-    const timer = setTimeout(applyHighlight, 40);
-    return () => { cancelled = true; clearTimeout(timer); };
+    timer = setTimeout(applyHighlight, 40);
+    return () => { cancelled = true; clearTimeout(timer); marked?.classList.remove("devrun-highlight"); };
   }, [highlight, group, groupSub, workspace.state]);
 
   useEffect(() => {
@@ -112,10 +148,14 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
     return () => { active = false; controller?.abort(); unsubscribe(); };
   }, [id]);
 
-  if (error) return <section class="page"><BackLink /><Notice kind="error">读取角色失败：{error}</Notice></section>;
-  if (!detail) return <section class="page"><BackLink /><Loading label={`正在读取角色 ${id}……`} /></section>;
+  if (error && !formal && (draft.view || draft.error)) return <section class="page"><BackLink /><Notice kind="error">读取角色失败：{error}</Notice></section>;
+  if (!detail && !formal) return <section class="page"><BackLink /><Loading label={`正在读取角色 ${id}……`} /></section>;
 
-  const awakeCount = detail.boards.find((b) => b.id === "board3")?.slots.length ?? 0;
+  const input = formal?.progress ?? formal?.input;
+  const name = detail?.name ?? input?.text?.name ?? document?.code ?? id;
+  const element = detail?.element ?? ["火", "水", "雷", "风", "光", "暗"][input?.base?.identity.element ?? -1] ?? "";
+  const rarity = detail?.rarity ?? input?.base?.identity.rarity;
+  const awakeCount = detail?.boards.find((b) => b.id === "board3")?.slots.length ?? 0;
   const status = draft.view?.status;
   const unwritten = pendingCount(workspace.pending);
   const isAbilityGroup = GROUPS.find((g) => g.id === group)?.ability ?? false;
@@ -126,6 +166,14 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
     const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
     const parsed = parseIssueRowKey(issue.row_key || "");
     const seq = Date.now();
+    const target = formal ? authoringIssue(issue, id) : null;
+    if (target) {
+      location.hash = href(link("authoring", target.step));
+      setHighlight({ field: target.field, seq });
+      if (narrowDock) setDevrunOpen(false);
+      return true;
+    }
+    if (!detail) return false;
     if (tbl === "leader_ability") {
       location.hash = href(link("ability", "board1"));
       setHighlight({ table: "leader_ability", key: parsed.key || detail.leader.key, rowIndex: parsed.rowIndex, level: null, seq });
@@ -147,13 +195,18 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
       return true;
     }
     if (tbl === "action_skill") {
+      if (formal && parsed.key && parsed.key !== document?.code &&
+          !workspace.state?.entries.some((entry) => entry.table === "action_skill" && entry.key === parsed.key)) return false;
       location.hash = href(link("skill", "data"));
-      setHighlight({ table: "action_skill", key: parsed.key, rowIndex: parsed.rowIndex, level: parsed.level, seq });
+      setHighlight({ table: "action_skill", key: parsed.key, rowIndex: parsed.rowIndex, level: parsed.level, column: issue.column.replace(/^c?(\d+)$/, "$1"), seq });
       if (narrowDock) setDevrunOpen(false);
       return true;
     }
     if (tbl === "custom_ability_string" || tbl === "character_text") {
+      if (tbl === "character_text" && parsed.key && parsed.key !== id) return false;
       location.hash = href(link("text"));
+      const column = issue.column.replace(/^c?(\d+)$/, "$1");
+      setHighlight({ field: tbl === "character_text" ? "character_text." + column : "custom." + parsed.key, seq });
       if (narrowDock) setDevrunOpen(false);
       return true;
     }
@@ -165,16 +218,15 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
     <section class="page detail has-devrun-dock">
       <BackLink />
       <header class="char-header">
-        <Avatar id={detail.id} element={detail.element} size={64} />
+        <Avatar id={id} element={element} size={64} />
         <div class="char-header-main">
           <h1>
-            <ElementBadge element={detail.element} />
-            {detail.name}
-            <Rarity value={detail.rarity} />
+            {name}
+            {rarity ? <Rarity value={rarity} /> : null}
           </h1>
           <div class="muted">
-            {detail.title || "（无称号）"} · {detail.type} · {detail.role}
-            {detail.races.length ? " · " + detail.races.join("、") : ""}
+            {detail ? [detail.title || "（无称号）", detail.type, detail.role, detail.races.join("、")].filter(Boolean).join(" · ")
+              : input?.text?.title}
           </div>
         </div>
         <div class="char-header-side">
@@ -188,9 +240,9 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
               href={href(link("changes"))} title={status?.label ?? "无草稿改动"}>
               本次修改 <span class="count">{status?.changes ?? 0}</span>{status?.state === "dirty" ? <span class="dot" title="未保存" /> : null}
             </a>
-            <a class="header-btn" href={href(link("assets"))} title="这个角色的全部资源文件（立绘、小人、语音、特效……）">资源</a>
+            {detail ? <a class="header-btn" href={href(link("assets"))} title="角色的全部资源文件">资源</a> : null}
           </div>
-          <span class="char-meta"><CharacterProfileBadge cid={detail.id} /> <OriginBadge origin={detail.origin} /> <span class="char-id" title={"代码名 " + detail.code}>ID {detail.id}</span></span>
+          <span class="char-meta">{detail ? <><CharacterProfileBadge cid={id} /> <OriginBadge origin={detail.origin} /></> : null} <span class="char-id" title={"代码名 " + (detail?.code ?? document?.code)}>ID {id}</span></span>
         </div>
       </header>
       <StatusStrip draft={draft.view?.status ?? null} checks={draft.view?.changeset?.changes.flatMap((c) => c.checks) ?? []}
@@ -198,10 +250,10 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
         device={deviceCell(built.list, draft.view?.changeset?.revision)}
         deviceLink={(name) => href(link("changes", name))} />
       <div class={narrowDock ? "" : "detail-with-dock"}>
-        <div class="detail-main-col">
+        <div class="detail-main-col" ref={mainCol}>
           <nav class="tabs" role="tablist" aria-label="角色内容">
-            {GROUPS.map((g) => (
-              <a role="tab" aria-selected={group === g.id} class={group === g.id ? "active" : ""} href={href(link(g.id))}>
+            {groups.map((g) => (
+              <a role="tab" aria-selected={group === g.id} class={group === g.id ? "active" : ""} href={href(link(g.id))} onClick={() => setHighlight(null)}>
                 {g.label}
                 {g.ability && unwritten && !isAbilityGroup && g.id === "ability" ? <span class="count dirty" title="词条有未写入的修改">{unwritten}</span> : null}
               </a>
@@ -210,7 +262,11 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
           {!isAbilityGroup && unwritten ? (
             <p class="small warn-text">词条/文案有 {unwritten} 项未写入：回到 <a href={href(link("ability"))}>能力</a>、技能或文案页写入或放弃。</p>
           ) : null}
-          {group === "ability" ? (
+          {group === "authoring" || media ? <>
+            {error && input?.base && input.skill && input.text ? <Notice kind="error">{error}</Notice> : null}
+            <CharacterCreate id={id} initialStep={groupSub} embedded focusField={highlight?.field} />
+          </> : group === "voice" ? <VoiceTab characterId={id} />
+          : !detail ? null : group === "ability" ? (
             <AbilityGroupPage detail={detail} sub={groupSub} awakeCount={awakeCount} link={(s) => link("ability", s)} />
           ) : group === "skill" ? (
             <SkillGroupPage detail={detail} sub={groupSub} link={(s) => link("skill", s)}
@@ -227,19 +283,18 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
             <VariantBatch key={detail.id} characterId={detail.id} />
           ) : group === "handoff" ? (
             <Handoff characterId={detail.id} />
-          ) : (
-            <VoiceTab characterId={detail.id} />
-          )}
+          ) : null}
           {isAbilityGroup ? <PendingBar /> : null}
         </div>
         {!narrowDock ? (
           <DevRunDock
             kind="character"
-            subjectId={detail.id}
-            draftListenKey={detail.id}
+            subjectId={id}
+            draftListenKey={id}
             draftRevision={draftRevision}
-            characterId={detail.id}
-            element={detail.element}
+            characterId={id}
+            element={element}
+            formalCharacter={!!formal}
             onLocateIssue={locateIssue}
           />
         ) : null}
@@ -248,11 +303,12 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
         <Drawer title="试战" onClose={() => setDevrunOpen(false)}>
           <DevRunDock
             kind="character"
-            subjectId={detail.id}
-            draftListenKey={detail.id}
+            subjectId={id}
+            draftListenKey={id}
             draftRevision={draftRevision}
-            characterId={detail.id}
-            element={detail.element}
+            characterId={id}
+            element={element}
+            formalCharacter={!!formal}
             inDrawer
             onLocateIssue={locateIssue}
           />
@@ -260,11 +316,11 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
       ) : null}
       {drawer === "changes" ? (
         <Drawer title={<>本次修改 <span class="small muted">{status?.label}</span></>} onClose={closeDrawer}>
-          <ChangesPanel characterId={detail.id} openDelivery={sub ?? null} />
+          <ChangesPanel characterId={id} subject={formal ? characterSubject(id, document?.revision) : undefined} openDelivery={sub ?? null} />
         </Drawer>
       ) : drawer === "assets" ? (
         <Drawer title="全部资源" wide onClose={closeDrawer}>
-          <AssetsTab characterId={detail.id} />
+          <AssetsTab characterId={id} />
         </Drawer>
       ) : null}
     </section>

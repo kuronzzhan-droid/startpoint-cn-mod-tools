@@ -422,3 +422,66 @@ def test_doctor_apk_missing_is_info_in_unity_mode(tmp_path, monkeypatch):
     report2 = doctor.run_doctor(fast=True)
     items2 = {row["id"]: row for row in report2["items"]}
     assert items2["client_apks"]["status"] == "fail"
+
+
+def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypatch):
+    app = _minimal_app(tmp_path)
+    cid, logical = "111003", "master/ability/ability.orderedmap"
+    _write_dummy_draft(app.ops.store, cid, revision=1)
+    content = [b"first"]
+    monkeypatch.setattr(devrun, "compile_draft", lambda *args, **kw:
+                        ({("common", logical): content[0]}, {}, {}, [], []))
+    wfcheck = tmp_path / "wfcheck.py"
+    _write_fake_wfcheck(wfcheck, tmp_path / "calls.txt")
+    player = tmp_path / "player.py"
+    log = tmp_path / "player-args.json"
+    _write_fake_player(player, log)
+    slots = tmp_path / "slots"
+    gate = UnityGateAdapter(slot_dir=slots, slots=1, skip_resource_gate=True)
+    unblocked = threading.Event()
+    acquire = gate.try_acquire
+    monkeypatch.setattr(gate, "try_acquire", lambda label: acquire(label) if unblocked.is_set() else None)
+    cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player,
+                      dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
+    app.devrun.service = service = DevRunService(app, config_loader=lambda: cfg,
+        gate_factory=lambda _: gate, poll_interval=0.05)
+    spec = {"quest_id": 1, "party": {"characters": [{"id": int(cid)}]}}
+    first = service.validate("character", cid)
+    body = {"kind": "character", "id": cid, "revision": 1,
+            "draftHash": first["draftHash"], "spec": spec}
+    response = app.dispatch("POST", "/api/devrun/battle", {}, body)
+    job = json.loads(response.body)
+    try:
+        assert job["status"] == "queued"
+        _write_dummy_draft(app.ops.store, cid, revision=2)
+        content[0] = b"second"
+        second = service.validate("character", cid)
+        assert second["draftHash"] != first["draftHash"]
+        assert app.dispatch("POST", "/api/devrun/simulate", {}, body).status == 400
+        assert (Path(job["devDataDir"]) / logical).read_bytes() == b"first"
+        assert job["revision"] == 1 and job["draftHash"] == first["draftHash"]
+    finally:
+        unblocked.set()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if service.get_job(job["id"])["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.05)
+    assert service.get_job(job["id"])["status"] == "completed"
+
+
+def test_revision_bumps_cache_even_if_compiled_members_are_identical(tmp_path):
+    app = _minimal_app(tmp_path)
+    cid = "111003"
+    wfcheck = tmp_path / "wfcheck.py"
+    _write_fake_wfcheck(wfcheck, tmp_path / "calls.txt")
+    cfg = DevRunConfig(wfcheck=wfcheck, dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
+    service = DevRunService(app, config_loader=lambda: cfg)
+    spec = {"quest_id": 1, "party": {"characters": [{"id": int(cid)}]}}
+    report = service.simulate("character", cid, spec=spec)
+    assert service.simulate("character", cid, spec=spec)["cached"]
+    app.ops.store.create(cid, devrun_draft := app.ops.store.load_or_new(cid, "alk", app.source.version))
+    newer = service.simulate("character", cid, spec=spec)
+    assert newer["revision"] == devrun_draft["revision"]
+    assert newer["draftHash"] != report["draftHash"]
+    assert not newer["cached"]

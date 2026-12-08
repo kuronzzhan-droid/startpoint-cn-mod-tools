@@ -180,7 +180,7 @@ def _skill_key_shape(node, expected_width=None):
     return next(iter(widths))
 
 
-def _attach(state, cid, operation):
+def _attach(state, cid, operation, *, sync_leader):
     table, key = operation["table"], operation["key"]
     slot = operation["slot"]
     if table == "ability":
@@ -229,7 +229,7 @@ def _attach(state, cid, operation):
     characters = state.table(CHARACTER)
     characters[cid] = join_leaf(old_leaf, [character])
     state.write_table(CHARACTER, characters)
-    if table == "leader_ability":
+    if table == "leader_ability" and not sync_leader:
         state.checks.append(result("ability.leader-name-sync", "待验证",
             "队长技键已改变；请同步 character c18 和 character_text c10 的队长名，"
             "并核对两份服务端文本镜像。", character=cid, oldKey=operation["old_key"], newKey=key,
@@ -238,7 +238,7 @@ def _attach(state, cid, operation):
     state.changes.append({**operation, "character": cid, "owners": owners})
 
 
-def apply_operation(state, cid, requested):
+def apply_operation(state, cid, requested, *, sync_leader=False):
     operation = copy.deepcopy(requested)
     if operation.get("character", cid) != cid:
         raise ValueError("operation character must match the draft character")
@@ -247,7 +247,7 @@ def apply_operation(state, cid, requested):
             raise ValueError("leader_ability 列空间不明确：必须显式给出 column_space；模板推荐 native")
     operation["character"] = cid
     if operation["op"] == "attach_key":
-        _attach(state, cid, operation)
+        _attach(state, cid, operation, sync_leader=sync_leader)
         return
     table, key = operation["table"], operation["key"]
     owners = check_owner(operation, owner_index(state))
@@ -299,6 +299,44 @@ def apply_operation(state, cid, requested):
     state.changes.append({**operation, "owners": owners,
                           "beforeDescription": describe(before[index], table) if index < len(before) else None,
                           "afterDescription": describe(rows[index], table) if index < len(rows) else None})
+
+
+def _leader_kinds(row):
+    from wf_client_legality import TRIGGER_MODE_BLOCKS
+    from wf.view.layout import EM, mode_col
+
+    column = mode_col("leader_ability")
+    if column >= len(row):
+        return set()
+    mode = row[column]
+    blocks = EM["layouts"]["leader_ability"]["blocks"]
+    active = TRIGGER_MODE_BLOCKS.get(mode, ())
+    active += {"0": ("instant_precontent",), "2": ("opening",)}.get(mode, ())
+    return {(block, row[blocks[block]]) for block in active
+            if blocks[block] < len(row) and row[blocks[block]] not in {"", "(None)"}}
+
+
+def leader_precedents(document):
+    """Only active fields of native leader rows establish a precedent."""
+    return {kind for leaf in document.values() for row in split_leaf(leaf, "leader_ability")
+            for kind in _leader_kinds(row)}
+
+
+def validate_formal_rows(table, key, rows, precedents):
+    awake = 3 if table == "ability" else 1
+    for index, row in enumerate(rows):
+        location = f"{table}/{key}/row {index}"
+        if len(row) != WIDTHS[table]:
+            raise ValueError(f"{location}: expected {WIDTHS[table]} native columns")
+        if row[awake] not in {"0", "1", "2"}:
+            raise ValueError(f"{location}/c{awake}: awake_kind must be 0, 1 or 2")
+        if row[awake] != "0":
+            level = row[awake + 1]
+            if not level.isascii() or not level.isdecimal() or len(level) > 10 or int(level) > 2147483647:
+                raise ValueError(f"{location}/c{awake + 1}: invalid awake_level")
+        if table == "leader_ability":
+            for block, kind in sorted(_leader_kinds(row) - precedents):
+                raise ValueError(f"{location}/{block}: leader kind {kind} has no native precedent")
 
 
 def describe(row, table):

@@ -18,6 +18,50 @@ const devrunApi = await loadTs("../src/devrunApi.ts", [
   [/import \{ get \} from "\.\/requests";/, "const get = async (url) => (await fetch(url)).json();"],
 ]);
 
+test("DevRun normalizes the page revision and shares the same quest, party and options with Player", () => {
+  assert.equal(devrunApi.draftRequestRevision("3-2026-12-08T10:30:00"), 3);
+  assert.equal(devrunApi.draftRequestRevision("base"), undefined);
+  const quest = { quest_category: 15, quest_id: 1 };
+  const party = { characters: [{ id: 199053, mana_node_ids: [398106213] }] };
+  const settings = { auto: false, time_limit_sec: 45 };
+  const simulation = devrunApi.devBattleSpec(quest, party, settings);
+  const { seed, ...player } = devrunApi.devBattleSpec(quest, party, settings, { seed: "fixed" });
+  assert.equal(seed, "fixed");
+  assert.deepEqual(player, simulation);
+  assert.deepEqual(simulation, { ...quest, party, ...settings, skill_demo: false });
+});
+
+const stageApi = await loadTs("../src/bossApi.ts", [
+  [/import \{[\s\S]*?\} from "\.\/api";/, "const deliveryApi = () => ({});"],
+]);
+
+test("stage trial uses the compiled entry from the displayed revision", () => {
+  for (const [category, questId, selector, kind] of [
+    [7, 900006, "advent_event:900/6", "advent_event"],
+    [15, 1200000, "practice:1200000", "practice"],
+  ]) {
+    const readback = stageApi.stageEntryQuest({ category, questId: String(questId), selector, name: "New stage" });
+    assert.deepEqual(readback, { quest_category: category, quest_id: questId, selector, kind, name: "New stage" });
+    const report = { revision: 5, draftHash: "a".repeat(64), entry: { category, questId, selector, kind } };
+    assert.deepEqual(devrunApi.boundStageQuest(report, 5, readback), readback);
+    assert.equal(devrunApi.boundStageQuest(report, 6, readback), null);
+    assert.equal(devrunApi.boundStageQuest(report, 5, { ...readback, quest_id: 1 }), null);
+    assert.equal(devrunApi.boundStageQuest(report, 5, { ...readback, selector: "stage:" + questId }), null);
+    assert.equal(devrunApi.boundStageQuest({ ...report, draftHash: undefined }, 5, readback), null);
+  }
+});
+
+test("unmounted, invalid and shared entries cannot become a stage trial target", () => {
+  for (const questId of ["0", "-1", "1x", "2147483648"]) {
+    assert.equal(stageApi.stageEntryQuest({ category: 15, questId, selector: "practice:" + questId }), undefined);
+  }
+  assert.equal(stageApi.stageEntryQuest(null), undefined);
+  const expected = stageApi.stageEntryQuest({ category: 26, questId: "1006001", selector: "hard_multi:1006/1" });
+  assert.equal(devrunApi.boundStageQuest({
+    revision: 2, draftHash: "a".repeat(64), entry: { category: 26, questId: 1006001, selector: expected.selector },
+  }, 2, expected), null);
+});
+
 test("parseIssueRowKey handles bracket row index, skill slash tier, and plain keys", () => {
   assert.deepEqual(devrunApi.parseIssueRowKey("1110031[0]"), { key: "1110031", rowIndex: 0, level: null });
   assert.deepEqual(devrunApi.parseIssueRowKey("111003/2"), { key: "111003", rowIndex: 0, level: "2" });
@@ -88,10 +132,52 @@ test("aggregateBreakdown and aggregateByCharacter compute shares and sorted char
   assert.equal(rows[1].deltaPct, 0);
 });
 
-test("bossQuestOption maps practice, boss_battle, and hard_multi to spec categories", () => {
+test("bossQuestOption preserves distinct practice, boss, Advent and shared battle identities", () => {
   assert.deepEqual(devrunApi.bossQuestOption({ id: "1", name: "木桩", kind: "practice" }), {
     quest_category: 15, quest_id: 1, name: "木桩", kind: "practice", selector: undefined,
   });
   assert.equal(devrunApi.bossQuestOption({ id: "2001001", name: "领主", kind: "boss_battle" }).quest_category, 2);
-  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 7);
+  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "共斗", kind: "hard_multi" }).quest_category, 26);
+  assert.equal(devrunApi.bossQuestOption({ id: "3001001", name: "活动", kind: "advent" }).quest_category, 7);
+  for (const id of ["", "42.5", "2e3", "-1", "2147483648", "bad"]) {
+    assert.equal(devrunApi.bossQuestOption({ id, name: "错误", kind: "practice" }).quest_id, 0);
+  }
+});
+
+test("selected baseline labels distinguish absent, invalid, and chosen reference", () => {
+  const quest = { questCategory: 15, questId: 200001 };
+  assert.equal(devrunApi.baselineLabel({ kind: "absent", ...quest }), "基底缺少关卡 15/200001，显示候选指标");
+  assert.equal(devrunApi.baselineLabel({ kind: "invalid", ...quest }), "基底对照失败 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "reference", ...quest }), "参考关 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "same", ...quest }), "基底同关 15/200001");
+  assert.equal(devrunApi.baselineLabel({ kind: "disabled", ...quest }), undefined);
+});
+
+test("draftRequestRevision binds persisted Studio revision keys", () => {
+  assert.equal(devrunApi.draftRequestRevision("42-2026-12-08"), 42);
+  assert.equal(devrunApi.draftRequestRevision("0"), 0);
+  assert.equal(devrunApi.draftRequestRevision("base"), undefined);
+  assert.equal(devrunApi.draftRequestRevision("9007199254740992"), undefined);
+});
+
+test("DevRun POST clients send the same revision and candidate hash", async (t) => {
+  const ref = { kind: "boss", id: "practice:200001", revision: 5, draftHash: "b".repeat(64) };
+  const spec = { quest_category: 15, quest_id: 200001, party: { characters: [{ id: 111003 }] } };
+  const baselineQuest = { quest_category: 7, quest_id: 600001 };
+  const calls = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    calls.push([url, JSON.parse(init.body)]);
+    return Promise.resolve(Response.json({ ok: true }));
+  });
+  const api = devrunApi.devrunApi;
+  await api.validate(ref);
+  await api.simulate({ ...ref, spec, seeds: 3, baselineQuest });
+  await api.battle({ ...ref, spec });
+  await api.exportDraft(ref);
+  assert.deepEqual(calls, [
+    ["/api/devrun/validate", ref],
+    ["/api/devrun/simulate", { ...ref, spec, seeds: 3, baselineQuest }],
+    ["/api/devrun/battle", { ...ref, spec }],
+    ["/api/devrun/export", ref],
+  ]);
 });

@@ -41,14 +41,14 @@ class PFActionsRoutes:
 
     def check(self, query):
         from .ids import canonical, check_id, collect_occupancy
-        from .pf_catalog import PfCatalog
+        from .pf_catalog import open_pf_catalog
         from .server import json_response
         options = _query(query, ("key", "clientProfile"))
         key = canonical("power_flip_action", options.get("key", ""))
-        catalog = PfCatalog(self.app.source, client_profile=options.get("clientProfile"))
-        occupied = collect_occupancy(self.app.source, self.app.ops.store.root, pf_catalog=catalog)
-        info = check_id(self.app.source, "power_flip_action", key, occupancy=occupied)
-        checked = catalog.bundled_available
+        with open_pf_catalog(self.app.source, client_profile=options.get("clientProfile")) as catalog:
+            occupied = collect_occupancy(self.app.source, self.app.ops.store.root, pf_catalog=catalog)
+            info = check_id(self.app.source, "power_flip_action", key, occupancy=occupied)
+            checked = catalog.bundled_available
         return json_response({**info, "key": key, "bundledAvailable": checked,
                               "available": info["available"] if checked or info["owners"] else None,
                               "status": "occupied" if info["owners"] else "available" if checked else "unchecked",
@@ -59,7 +59,7 @@ class PFActionsRoutes:
         from .server import error, json_response
         options = _query(query, ("clientProfile",))
         document = detail(self.app.source, key, client_profile=options.get("clientProfile"))
-        return error(404, "当前视图和目标 APK 中没有这个 PF 动作") if document is None else json_response(document)
+        return error(404, "当前视图与目标基底中没有这个 PF 动作") if document is None else json_response(document)
 
     def clone(self, query, body, cid):
         from .pf_actions import clone

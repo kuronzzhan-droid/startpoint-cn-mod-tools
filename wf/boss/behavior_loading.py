@@ -3,7 +3,11 @@ from wf.rules.catalog import result
 
 
 def check_behavior_loading(state):
-    paths = sorted(path for path in state.client
+    return behavior_loading_result(state.client)
+
+
+def behavior_loading_result(logical_paths):
+    paths = sorted(path for path in logical_paths
                    if path.startswith("battle/action/") and path.endswith(".action.dsl.amf3.deflate")
                    and "$" not in path)
     return result("boss.behavior-loading", "待验证" if paths else "不适用",

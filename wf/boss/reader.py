@@ -5,7 +5,7 @@ import copy
 import re
 
 from . import schema as s
-from .enemies import enemies
+from .enemies import enemies, zone_rows
 from .links import entrances, record, rewards, routing, shops
 from .provenance import BossTables
 from .terrain import read_terrain
@@ -101,22 +101,21 @@ class BossReader(BossTables):
         fd_row = fd["row"] if fd else []
         field_id, terrain_id, zone_id = (s.cell(fd_row, i) for i in range(3))
         field = record(self, s.FIELD, [field_id])
-        zone_rows = [record(self, s.ZONE, path, row)
-                     for path, row in s.rows_at(self.table(s.ZONE), [zone_id])]
+        waves = zone_rows(self, zone_id)
         entrance = entrances(self, quest)
         reward = rewards(self, quest)
         result = {"schema": "wf-boss/1", "version": self.version, "quest": quest,
                   "entrance": entrance, "field_data": {"id": fd_id, "missing": fd is None, **(fd or {})},
                   "field": {"id": field_id, "missing": field is None, **(field or {})},
-                  "zone": {"id": zone_id, "missing": not zone_rows, "rows": zone_rows},
-                  "terrain": read_terrain(self, terrain_id), "enemies": enemies(self, zone_rows, quest),
+                  "zone": {"id": zone_id, "missing": not waves, "rows": waves},
+                  "terrain": read_terrain(self, terrain_id), "enemies": enemies(self, waves, quest),
                   "rewards": reward, "shops": shops(self, entrance, reward, quest), "routing": routing(self, quest),
                   "source_semantics": "leaf 表示该完整 CSV 叶子最后语义变更的层；不声明每格首次引入层。"
                                       "table_layer 是整表载入层，scope=table 时叶子变更层未核验。"}
         result["terrain"]["bindings"] = {
             "field_data": fd_id, "field": field_id, "zone": zone_id,
             "waves": [{"layer": wave["name"],
-                       "zone_paths": [entry["path"] for entry in zone_rows
+                       "zone_paths": [entry["path"] for entry in waves
                                       if entry["path"][-1] == wave["name"]]}
                       for wave in result["terrain"].get("waves", [])]}
         if result["routing"]["kind"] == "BothBoss":

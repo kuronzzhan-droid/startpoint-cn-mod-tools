@@ -3,10 +3,10 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, CharacterSummary } from "../../api";
 import { boss, BossListItem } from "../../bossApi";
 import {
-  aggregateBreakdown, aggregateByCharacter, bossQuestOption, DEFAULT_PRACTICE_QUEST, devrunApi,
-  DevBattlePartySpec, DevBattleSpec, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
+  aggregateBreakdown, aggregateByCharacter, baselineLabel, BaselineQuest, bossQuestOption, DEFAULT_PRACTICE_QUEST, devBattleSpec, devrunApi,
+  DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunPresets, DevRunQuestOption, DevRunStatus,
   formatDelta, formatNumberCompact, formatSecondsMs, pushRecentQuest, readRecentQuests,
-  saveBossClearRate, SimulationReport,
+  saveBossClearRate, SHARED_BATTLE_NOTICE, SimulationReport,
 } from "../../devrunApi";
 import { Avatar } from "../common";
 import { TeamEditorModal } from "./TeamEditorModal";
@@ -19,9 +19,12 @@ export function SimulateCard({
   kind,
   subjectId,
   draftRevision,
+  candidate,
+  baselineQuest,
   status,
   issueCount,
   presets,
+  presetError,
   selectedQuest,
   onQuestChange,
   siblingQuests,
@@ -29,14 +32,20 @@ export function SimulateCard({
   onPartyModeChange,
   party,
   onPartyChange,
+  settings,
+  onSettingsChange,
   currentCharacterId,
+  formalCharacter,
 }: {
   kind: DevRunKind;
   subjectId: string;
   draftRevision: string;
+  candidate: DevRunCandidateRef;
+  baselineQuest?: BaselineQuest;
   status: DevRunStatus | null;
   issueCount: number;
   presets: DevRunPresets | null;
+  presetError: string;
   selectedQuest: DevRunQuestOption;
   onQuestChange: (q: DevRunQuestOption) => void;
   siblingQuests?: DevRunQuestOption[];
@@ -44,11 +53,18 @@ export function SimulateCard({
   onPartyModeChange: (m: PartyPresetMode) => void;
   party: DevBattlePartySpec | null;
   onPartyChange: (p: DevBattlePartySpec) => void;
+  settings: DevBattleSettings;
+  onSettingsChange: (settings: DevBattleSettings) => void;
   currentCharacterId?: string;
+  formalCharacter?: boolean;
 }) {
+  const [comparison, setComparison] = useState<"default" | "draft" | "reference">("default");
+  const [frozenHash, setFrozenHash] = useState("");
+  const [referenceId, setReferenceId] = useState("");
+  const comparisonReady = comparison === "default" || (
+    comparison === "draft" ? /^[0-9a-f]{64}$/.test(frozenHash.trim()) : /^[1-9]\d{0,8}$/.test(referenceId.trim())
+  );
   const [seeds, setSeeds] = useState<number>(3);
-  const [autoPlay, setAutoPlay] = useState<boolean>(true);
-  const [timeLimitSec, setTimeLimitSec] = useState<number>(180);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
 
   const [recentQuests, setRecentQuests] = useState<DevRunQuestOption[]>(() => readRecentQuests());
@@ -61,7 +77,6 @@ export function SimulateCard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [report, setReport] = useState<SimulationReport | null>(null);
 
-  const cacheRef = useRef<Map<string, SimulationReport>>(new Map());
   const abortRef = useRef<AbortController | null>(null);
   const reqIdRef = useRef<string | null>(null);
 
@@ -75,7 +90,15 @@ export function SimulateCard({
   useEffect(() => {
     setReport(null);
     setErrorMsg(null);
-  }, [kind, subjectId]);
+    setRunning(false);
+    setTeamModalOpen(false);
+    return () => {
+      const requestId = reqIdRef.current;
+      reqIdRef.current = null;
+      abortRef.current?.abort();
+      if (requestId) devrunApi.cancel(requestId).catch(() => {});
+    };
+  }, [kind, subjectId, draftRevision, candidate.draftHash, baselineQuest?.quest_category, baselineQuest?.quest_id]);
 
   // Estimate seed progress indicator while wfcheck simulate runs in-process.
   useEffect(() => {
@@ -116,25 +139,11 @@ export function SimulateCard({
 
   const questKey = (q: DevRunQuestOption) => `${q.quest_category}:${q.quest_id}`;
   const wfAvailable = status ? status.wfcheck.available : true;
+  const sharedBattle = selectedQuest.quest_category === 26;
 
   const runSimulate = () => {
-    if (!party) return;
-    const spec: DevBattleSpec = {
-      quest_category: selectedQuest.quest_category,
-      quest_id: selectedQuest.quest_id,
-      party,
-      auto: autoPlay,
-      skill_demo: false,
-      time_limit_sec: Math.max(10, Number(timeLimitSec) || 180),
-    };
-    const cacheKey = JSON.stringify({ kind, subjectId, draftRevision, spec, seeds });
-    const cached = cacheRef.current.get(cacheKey);
-    if (cached) {
-      setReport({ ...cached, cached: true });
-      setErrorMsg(null);
-      if (kind === "boss") saveBossClearRate(subjectId, cached.summary?.clearRate ?? null);
-      return;
-    }
+    if (!party || !comparisonReady || sharedBattle || !selectedQuest.quest_id) return;
+    const spec = devBattleSpec(selectedQuest, party, settings);
 
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -149,12 +158,14 @@ export function SimulateCard({
     }
 
     devrunApi.simulate(
-      { kind, id: subjectId, spec, seeds, baselineDir: "default", requestId },
+      { kind, id: subjectId, ...candidate, spec, seeds, baselineQuest, requestId,
+        baselineDraftHash: formalCharacter && comparison === "draft" ? frozenHash.trim() : undefined,
+        baselineCharacterId: formalCharacter && comparison === "reference" ? referenceId.trim() : undefined },
       controller.signal,
     ).then(
       (res) => {
         if (reqIdRef.current !== requestId) return;
-        cacheRef.current.set(cacheKey, res);
+        reqIdRef.current = null;
         setReport(res);
         setRunning(false);
         if (kind === "boss") {
@@ -163,6 +174,7 @@ export function SimulateCard({
       },
       (err: Error) => {
         if (reqIdRef.current !== requestId) return;
+        reqIdRef.current = null;
         setRunning(false);
         if (err.name !== "AbortError") setErrorMsg(err.message);
       },
@@ -171,17 +183,26 @@ export function SimulateCard({
 
   const cancelSimulate = () => {
     const rid = reqIdRef.current;
+    reqIdRef.current = null;
     abortRef.current?.abort();
     if (rid) devrunApi.cancel(rid).catch(() => {});
     setRunning(false);
   };
 
   const afterBreakdown = useMemo(() => aggregateBreakdown(report?.runs), [report]);
-  const beforeBreakdown = useMemo(() => aggregateBreakdown(report?.baseline_runs), [report]);
-  const charRows = useMemo(() => aggregateByCharacter(report?.runs, report?.baseline_runs), [report]);
+  const baselineRuns = report?.baseline?.kind === "invalid" ? undefined : report?.baseline_runs;
+  const beforeBreakdown = useMemo(() => aggregateBreakdown(baselineRuns), [baselineRuns]);
+  const charRows = useMemo(() => aggregateByCharacter(report?.runs, baselineRuns), [report, baselineRuns]);
 
   const cmp = report?.comparison;
   const sum = report?.summary;
+  const resultBaseline = report?.baseline;
+  const baseline = resultBaseline && "characterId" in resultBaseline ? resultBaseline : undefined;
+  const showDelta = baseline?.kind !== "absent";
+  const beforeLabel = baseline?.kind === "draft" ? `修订 ${baseline.revision}`
+    : baseline?.kind === "reference" ? `母本 ${baseline.characterId}` : "改前";
+  const afterLabel = showDelta ? "改后" : "候选";
+  const comparisonLabel = resultBaseline && "questCategory" in resultBaseline ? baselineLabel(resultBaseline) : undefined;
 
   return (
     <section class="devrun-card" aria-label="数值预演">
@@ -273,6 +294,24 @@ export function SimulateCard({
           </div>
         </div>
 
+        {formalCharacter ? <>
+          <div class="devrun-field">
+            <label for="character-trial-comparison">对照</label>
+            <select id="character-trial-comparison" value={comparison}
+              onChange={(e) => setComparison(e.currentTarget.value as typeof comparison)}>
+              <option value="default">默认基底</option>
+              <option value="draft">同 ID 冻结修订</option>
+              <option value="reference">母本</option>
+            </select>
+          </div>
+          {comparison === "draft" ? <div class="devrun-field">
+            <label for="character-trial-hash">候选 SHA</label>
+            <input id="character-trial-hash" value={frozenHash} onInput={(e) => setFrozenHash(e.currentTarget.value)} />
+          </div> : comparison === "reference" ? <div class="devrun-field">
+            <label for="character-trial-donor">母本 ID</label>
+            <input id="character-trial-donor" inputMode="numeric" value={referenceId} onInput={(e) => setReferenceId(e.currentTarget.value)} />
+          </div> : null}
+        </> : null}
         <div class="devrun-field">
           <label>种子数</label>
           <div class="segmented" role="group" aria-label="种子数">
@@ -290,8 +329,8 @@ export function SimulateCard({
             <label class="check small">
               <input
                 type="checkbox"
-                checked={autoPlay}
-                onChange={(e) => setAutoPlay((e.target as HTMLInputElement).checked)}
+                checked={settings.auto}
+                onChange={(e) => onSettingsChange({ ...settings, auto: e.currentTarget.checked })}
               />
               自动战斗
             </label>
@@ -301,8 +340,8 @@ export function SimulateCard({
                 type="number"
                 min={10}
                 max={600}
-                value={timeLimitSec}
-                onInput={(e) => setTimeLimitSec(Number((e.target as HTMLInputElement).value) || 180)}
+                value={settings.time_limit_sec}
+                onInput={(e) => onSettingsChange({ ...settings, time_limit_sec: Number(e.currentTarget.value) || 180 })}
               />
               秒
             </label>
@@ -315,7 +354,7 @@ export function SimulateCard({
           <button
             type="button"
             class="primary"
-            disabled={!wfAvailable || !party}
+            disabled={!wfAvailable || !party || sharedBattle || !selectedQuest.quest_id || (formalCharacter && !comparisonReady)}
             onClick={runSimulate}
           >
             预演
@@ -331,7 +370,15 @@ export function SimulateCard({
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
-      {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
+      {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
+      {comparisonLabel ? <p class="small muted">{comparisonLabel}</p> : null}
+      {errorMsg || presetError ? <p class="small error-text" role="alert">{errorMsg || presetError}</p> : null}
+      {baseline?.kind === "absent" ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
+      {formalCharacter && report?.draftHash ? <details class="small">
+        <summary>本次候选 SHA（修订 {report.revision}）</summary>
+        <code style={{ overflowWrap: "anywhere" }}>{report.draftHash}</code>
+      </details> : null}
+      {report?.baselineError ? <p class="small error-text" role="alert">{report.baselineError}</p> : null}
 
       {report && sum ? (
         <>
@@ -342,7 +389,7 @@ export function SimulateCard({
                 <div class="devrun-metric">
                   <span class="devrun-metric-label">通关率</span>
                   <span class="devrun-metric-val">{(sum.clearRate * 100).toFixed(0)}%</span>
-                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                  {showDelta ? <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span> : null}
                 </div>
               );
             })()}
@@ -352,7 +399,7 @@ export function SimulateCard({
                 <div class="devrun-metric">
                   <span class="devrun-metric-label">平均通关时间</span>
                   <span class="devrun-metric-val">{formatSecondsMs(sum.clearTime?.mean)}</span>
-                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                  {showDelta ? <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span> : null}
                 </div>
               );
             })()}
@@ -364,7 +411,7 @@ export function SimulateCard({
                 <div class="devrun-metric">
                   <span class="devrun-metric-label">平均总伤害</span>
                   <span class="devrun-metric-val">{formatNumberCompact(sum.totalDamage?.mean)}</span>
-                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                  {showDelta ? <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span> : null}
                 </div>
               );
             })()}
@@ -377,7 +424,7 @@ export function SimulateCard({
                     {sum.deathCount?.mean !== null && sum.deathCount?.mean !== undefined
                       ? sum.deathCount.mean.toFixed(1) : "—"}
                   </span>
-                  <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span>
+                  {showDelta ? <span class={"devrun-metric-delta tone-" + d.tone}>Δ {d.text}</span> : null}
                 </div>
               );
             })()}
@@ -385,30 +432,30 @@ export function SimulateCard({
 
           <div class="devrun-bars" aria-label="伤害构成">
             <div class="small muted">伤害构成（悬停看数值与占比）</div>
-            {report.baseline_runs?.length ? (
+            {baselineRuns?.length ? (
               <div class="devrun-bar-row">
-                <span class="muted">改前</span>
+                <span class="muted">{beforeLabel}</span>
                 <div class="devrun-bar-track">
                   {beforeBreakdown.segments.map((seg) => seg.pct > 0 ? (
                     <div
                       key={seg.key}
                       class={"devrun-seg " + seg.key}
                       style={{ width: `${seg.pct}%` }}
-                      title={`改前 ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
+                      title={`${beforeLabel} ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
                     />
                   ) : null)}
                 </div>
               </div>
             ) : null}
             <div class="devrun-bar-row">
-              <span>改后</span>
+              <span>{afterLabel}</span>
               <div class="devrun-bar-track">
                 {afterBreakdown.segments.map((seg) => seg.pct > 0 ? (
                   <div
                     key={seg.key}
                     class={"devrun-seg " + seg.key}
                     style={{ width: `${seg.pct}%` }}
-                    title={`改后 ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
+                    title={`${afterLabel} ${seg.label}：${formatNumberCompact(seg.value)}（${seg.pct.toFixed(1)}%）`}
                   />
                 ) : null)}
               </div>
@@ -425,7 +472,7 @@ export function SimulateCard({
           {charRows.length > 0 ? (
             <table class="devrun-char-table">
               <thead>
-                <tr><th>角色</th><th class="num">总伤</th><th class="num">Δ%</th></tr>
+                <tr><th>角色</th><th class="num">总伤</th>{showDelta ? <th class="num">Δ%</th> : null}</tr>
               </thead>
               <tbody>
                 {charRows.map((row) => {
@@ -442,9 +489,9 @@ export function SimulateCard({
                         </div>
                       </td>
                       <td class="num mono">{formatNumberCompact(row.meanDamage)}</td>
-                      <td class={"num mono tone-" + dTone}>
+                      {showDelta ? <td class={"num mono tone-" + dTone}>
                         {row.deltaPct === null ? "—" : `${row.deltaPct > 0 ? "+" : ""}${row.deltaPct.toFixed(1)}%`}
-                      </td>
+                      </td> : null}
                     </tr>
                   );
                 })}
@@ -463,6 +510,7 @@ export function SimulateCard({
         <TeamEditorModal
           party={party}
           currentCharacterId={currentCharacterId}
+          currentLevelCap={presets?.defaultParty.characters[0]?.level}
           onClose={() => setTeamModalOpen(false)}
           onSave={(updated) => {
             onPartyChange(updated);

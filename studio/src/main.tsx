@@ -15,6 +15,7 @@ const CharacterList = lazyView(() => import("./views/CharacterList"), "Character
 const CharacterDetailView = lazyView(() => import("./views/CharacterDetail"), "CharacterDetailView");
 const BossWorkshop = lazyView(() => import("./views/boss/BossWorkshop"), "BossWorkshop");
 const WeaponWorkshop = lazyView(() => import("./views/weapons/WeaponWorkshop"), "WeaponWorkshop");
+const CharacterCreate = lazyView(() => import("./views/CharacterCreate"), "CharacterCreate");
 const CharacterCloneWizard = lazyView(() => import("./views/CharacterClone"), "CharacterCloneWizard");
 const BalanceImport = lazyView(() => import("./views/BalanceImport"), "BalanceImport");
 const ToolsPanel = lazyView(() => import("./views/IdTools"), "ToolsPanel");
@@ -145,6 +146,8 @@ function App() {
             route.id ? <ScratchDetail key={route.id} id={route.id} tab={route.tab} sub={route.sub} /> : <ScratchList />
           ) : route.shop === "characters" && route.balance ? (
             <BalanceImport />
+          ) : route.shop === "characters" && route.create ? (
+            <CharacterCreate id={route.id} initialStep={route.tab} />
           ) : route.shop === "characters" && route.clone ? (
             <CharacterCloneWizard key={route.source ?? ""} source={route.source} />
           ) : route.id ? (

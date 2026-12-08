@@ -86,7 +86,7 @@ def _draft(store, cid, source):
 
 
 def compile_draft(source, store, changeset, *, server_dir=None, client_profile=None, provides=None,
-                  apks=None, bundle_cache_dir=None):
+                  apks=None, bundle_cache_dir=None, unity_base=None):
     """Pure compilation: return stored client bytes and asserted server mirrors."""
     if changeset.get("subjectKind") == "weapon":
         from .weapon_editor import compile_weapon
@@ -101,6 +101,9 @@ def compile_draft(source, store, changeset, *, server_dir=None, client_profile=N
         boss = compile_boss(source, store, changeset, server_dir=server_dir, **evidence)
         return ({("common", logical): raw for logical, raw in boss["client"].items()},
                 boss["servers"], boss["server_before"], boss["changes"], boss["checks"])
+    if "characterCreate" in changeset:
+        from .character_authoring import compile_character
+        return compile_character(source, store, changeset, server_dir=server_dir, unity_base=unity_base)
     from .character_clone import clone_change, compile_clone
     if clone_change(changeset):
         compiled = compile_clone(source, store, changeset, server_dir=server_dir,
@@ -139,15 +142,15 @@ def compile_draft(source, store, changeset, *, server_dir=None, client_profile=N
     if any(change["kind"] == "skill_template" for change in changeset["changes"]):
         from .character_clone import overlay_source
         from .skill_template_compile import compile_skill_template
+        from .skill_template_text import finish_template_edits, server_character_mirror
         skill_members, skill_changes, skill_checks = compile_skill_template(
             overlay_source(source, members) if members else source, store, changeset,
             official_source=source, server_dir=server_dir)
         members.update(skill_members)
         changes.extend(skill_changes)
         checks.extend(skill_checks)
-    if any(change["kind"] == "skill_template" for change in changeset["changes"]):
-        from .skill_template_text import server_mirrors
-        server_mirrors(members, changeset["characterId"], server_dir, servers, server_before)
+        finish_template_edits(source, changeset, server_dir, members, servers, server_before, changes, checks)
+        server_character_mirror(members, changeset["characterId"], server_dir, servers, server_before)
     if not members:
         raise DraftError("草稿没有生成客户端成员")
     from wf.text.draft import check_compiled_text
@@ -242,8 +245,11 @@ def build_draft(cid: str, *, from_version: str, to_version: str, out: Path,
     """
     store = store or DraftStore()
     from .scratch import build_refusal, is_scratch
-    if is_scratch(cid) or "scratch" in (store.load(cid) or {}):
+    draft = store.load(cid) or {}
+    if is_scratch(cid) or "scratch" in draft:
         raise DraftError(build_refusal(store, cid))
+    if "characterCreate" in draft:
+        raise DraftError("正式新建角色请通过 Unity 开发数据导出，使用同一修订的 Unity 前像")
     from wf.caps.profiles import resolve_client
     provides, selected_profile = resolve_client(provides, client_profile,
                                                allow_unknown_client=allow_unknown_client)

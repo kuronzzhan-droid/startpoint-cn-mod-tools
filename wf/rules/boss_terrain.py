@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 import re
 
+from wf.boss.enemies import ZAKO_SPAWN_POINT
 from .boss_common import EMPTY, cell, cells, wave_name
 from .boss_references import missing_combat_references, routine_positions
 from .catalog import result
@@ -80,6 +81,8 @@ def terrain_checks(document, *, view=None):
             if str(enemy.get("wave", "0")) != label:
                 continue
             name = enemy.get("position_name")
+            if enemy.get("kind") == "zako" and name == ZAKO_SPAWN_POINT:
+                continue
             if name not in EMPTY and name not in positions:
                 issues.append(f"层 {label} 敌人 {enemy.get('code')} 引用不存在的站位 {name}")
         for (wave, code, routine), needed in required.items():

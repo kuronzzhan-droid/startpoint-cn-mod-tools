@@ -38,11 +38,13 @@ function defaultCharSpec(id: number): DevBattleCharacterSpec {
 export function TeamEditorModal({
   party,
   currentCharacterId,
+  currentLevelCap = 100,
   onSave,
   onClose,
 }: {
   party: DevBattlePartySpec;
   currentCharacterId?: string;
+  currentLevelCap?: number;
   onSave: (party: DevBattlePartySpec) => void;
   onClose: () => void;
 }) {
@@ -103,6 +105,7 @@ export function TeamEditorModal({
     const info = spec ? charById.get(String(spec.id)) : undefined;
     const slotKey = `${kind}-${index}`;
     const isCurrent = Boolean(currentCharacterId && spec && String(spec.id) === currentCharacterId);
+    const levelCap = isCurrent ? currentLevelCap : 100;
     const manaVal = typeof spec?.mana_node_ids === "string" ? spec.mana_node_ids : "all";
 
     return (
@@ -159,10 +162,10 @@ export function TeamEditorModal({
             <input
               type="number"
               min={1}
-              max={100}
+              max={levelCap}
               value={spec.level ?? 100}
               onInput={(e) => {
-                const lv = Math.max(1, Math.min(100, Number((e.target as HTMLInputElement).value) || 1));
+                const lv = Math.max(1, Math.min(levelCap, Number((e.target as HTMLInputElement).value) || 1));
                 setDraft(setCharAt(draft, kind, index, { ...spec, level: lv }));
               }}
             />

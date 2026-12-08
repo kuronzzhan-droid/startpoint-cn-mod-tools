@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
-import hashlib
 import importlib.util
 import json
 import os
@@ -24,10 +23,14 @@ from pathlib import Path
 from typing import Any
 
 from wf import paths
-from wf.deliver.changeset import member_name, relative_path
+from wf.deliver.changeset import member_name, relative_path, sha256
 from wf.paths import REPOSITORY
 
 from .deliver_bridge import compile_draft
+from .devrun_baseline import annotate_baseline, compare_reference, quest_category, require_baseline_current, resolve_baseline
+from .devrun_candidate import (
+    CompiledDevDraft, bind_candidate, canonical_json as _canonical_json, has_unity_base, require_current_base,
+)
 from .drafts import DraftError
 
 DEFAULT_DEV_DATA_ROOT = REPOSITORY / "work" / "dev-data"
@@ -89,18 +92,6 @@ class MaterializedDraft:
     unchanged: list[str]
     deleted: list[str]
     revision: int | None = None
-
-
-@dataclass
-class CompiledDevDraft:
-    kind: str
-    subject_id: str
-    name: str
-    revision: int | None
-    members: dict[str, bytes]
-    servers: dict[str, bytes]
-    server_before: dict[str, str]
-    member_before: dict[str, str] = field(default_factory=dict)
 
 
 def _now_iso() -> str:
@@ -396,33 +387,122 @@ def _resolve_subject(app, kind: str, subject_id: str):
     if kind == "boss":
         quest = str(subject_id).strip()
         store = app.boss.store
-        changeset = None
-        try:
-            changeset = store.load(quest)
-        except DraftError:
-            changeset = None
+        changeset = store.load(quest)
         canonical = quest
         if changeset is None:
             try:
                 from wf.boss.reader import BossReader
                 found = BossReader(app.source).find(quest)
+            except (ValueError, KeyError):
+                pass
+            else:
                 canonical = found["selector"]
                 changeset = store.load(canonical)
-            except (ValueError, KeyError, DraftError):
-                canonical = quest
         store.directory(canonical)
         return canonical, store, changeset
     raise DraftError(f"不支持的草稿类型：{kind}")
 
 
-def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
-    """Resolve one draft revision for trial runs and local Unity export."""
+def compile_dev_draft(app, kind: str, subject_id: str, *, config=None) -> CompiledDevDraft:
+    """Load a single candidate using the app's per-kind compiler or the legacy draft reader."""
+    adapter = getattr(app, "devrun_compilers", {}).get(kind)
+    if adapter is not None:
+        draft = adapter(app, subject_id, config)
+    elif kind == "character":
+        canonical_id, store, changeset = _resolve_subject(app, kind, subject_id)
+        if changeset and "characterAuthoring" in changeset:
+            from .devrun_base import open_unity_base
+
+            with open_unity_base(config or load_devrun_config(), version=app.source.version) as base:
+                draft = _compile_formal_character(app, kind, canonical_id, store, changeset, unity_base=base)
+                return bind_candidate(draft, base)
+        draft = _compile_legacy(app, kind, subject_id)
+    elif kind == "boss":
+        from .stage_devrun import compile_stage_dev_draft, legacy_entry
+
+        subject_id = str(subject_id).strip()
+        try:
+            if subject_id.startswith("stage:"):
+                config = config or load_devrun_config()
+                draft = compile_stage_dev_draft(app, subject_id, config)
+            else:
+                draft = _compile_legacy(app, kind, subject_id)
+                draft.entry = legacy_entry(app.source, draft)
+        except (ValueError, KeyError, OSError) as exc:
+            if isinstance(exc, DraftError):
+                raise
+            raise DraftError(str(exc)) from exc
+    else:
+        draft = _compile_legacy(app, kind, subject_id)
+    if (draft.kind != kind or not draft.name.startswith(f"{kind}-")
+            or not _SAFE_DRAFT_NAME.fullmatch(draft.name) or ".." in draft.name):
+        raise DraftError("DevRun 编译器返回无效的候选身份")
+    if config is not None and has_unity_base(config):
+        from .devrun_base import open_unity_base
+
+        with open_unity_base(config, version=draft.base_version) as base:
+            draft = bind_candidate(draft, base)
+    elif draft.base_inputs:
+        raise DraftError("候选声明了 Unity 基底输入，请配置 DevRun 基底")
+    return draft
+
+
+def _compile_formal_character(app, kind, canonical_id, store, changeset, *, unity_base):
+    draft_name = _safe_draft_name(kind, canonical_id)
+    desired: dict[str, bytes] = {}
+    member_before: dict[str, str] = {}
+    servers, server_before = {}, {}
+    trial = None
+    if changeset and (changeset.get("changes") or unity_base is not None):
+        server_dir = getattr(app, "server_dir", None)
+        members, servers, server_before, _, _ = compile_draft(
+            app.source,
+            store,
+            changeset,
+            server_dir=server_dir,
+            client_profile=False,
+            provides=None,
+            **({"unity_base": unity_base} if unity_base is not None else {}),
+        )
+        if store.load(canonical_id) != changeset:
+            raise DraftError("编译期间草稿已更新，请重新校验当前候选")
+        if unity_base is not None:
+            from .devrun_character import trial_profile
+            trial = trial_profile(app.source, unity_base, changeset,
+                                  {logical: raw for (_, logical), raw in members.items()}, server_dir)
+        # Prefer "common" over other roots when the same logical path appears more than once.
+        ordered = sorted(members.items(), key=lambda item: (0 if item[0][0] == "common" else 1, item[0][1]))
+        for (root, logical), raw in ordered:
+            rel = relative_path(logical)
+            if root == "production_en":
+                rel = f"production_en/{rel}"
+            before = (unity_base.read(rel) if unity_base is not None
+                      else _baseline_bytes(app.source, root, logical))
+            if raw == before:
+                continue
+            if rel not in desired:
+                desired[rel] = raw
+                if before is not None:
+                    member_before[rel] = sha256(before)
+    return CompiledDevDraft(
+        kind, canonical_id, draft_name, (changeset or {}).get("revision"), desired, servers, server_before,
+        member_before=member_before, base_version=str(getattr(app.source, "version", "")),
+        trial=trial, server_inputs=server_before,
+        base_inputs=unity_base.snapshot(
+            {name.split("/", 1)[1] for name in changeset["characterAuthoring"].get("baseInputs", {})}
+        ),
+    )
+
+
+def _compile_legacy(app, kind, subject_id):
     canonical_id, store, changeset = _resolve_subject(app, kind, subject_id)
     draft_name = _safe_draft_name(kind, canonical_id)
     desired: dict[str, bytes] = {}
     member_before: dict[str, str] = {}
     servers, server_before = {}, {}
     if changeset and changeset.get("changes"):
+        # Stores replace their changeset atomically. Reject an edit during a
+        # compilation that may also have read draft-owned media.
         members, servers, server_before, _, _ = compile_draft(
             app.source,
             store,
@@ -431,6 +511,8 @@ def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
             client_profile=False,
             provides=None,
         )
+        if store.load(canonical_id) != changeset:
+            raise DraftError("编译期间草稿已更新，请重新校验当前候选")
         # Prefer "common" over other roots when the same logical path appears more than once.
         ordered = sorted(members.items(), key=lambda item: (0 if item[0][0] == "common" else 1, item[0][1]))
         for (root, logical), raw in ordered:
@@ -443,17 +525,24 @@ def compile_dev_draft(app, kind: str, subject_id: str) -> CompiledDevDraft:
             if rel not in desired:
                 desired[rel] = raw
                 if before is not None:
-                    member_before[rel] = hashlib.sha256(before).hexdigest()
+                    member_before[rel] = sha256(before)
     return CompiledDevDraft(kind, canonical_id, draft_name, (changeset or {}).get("revision"),
-                            desired, servers, server_before, member_before)
+                            desired, servers, server_before, member_before,
+                            str(getattr(app.source, "version", "")))
 
 
 def materialize_dev_data(app, kind: str, subject_id: str, *,
-                         dev_data_root: Path | None = None) -> MaterializedDraft:
+                         dev_data_root: Path | None = None, config=None,
+                         revision=None, draft_hash=None) -> MaterializedDraft:
     """Diff-sync changed client files into work/dev-data/<name>."""
-    draft = compile_dev_draft(app, kind, subject_id)
-    root_dir = (dev_data_root or DEFAULT_DEV_DATA_ROOT).resolve()
-    target_dir = (root_dir / draft.name).resolve()
+    draft = compile_dev_draft(app, kind, subject_id, config=config)
+    draft.require_binding(revision, draft_hash)
+    return _write_dev_data(draft, dev_data_root or DEFAULT_DEV_DATA_ROOT)
+
+
+def _write_dev_data(draft, root, *, directory=None):
+    root_dir = root.resolve()
+    target_dir = (root_dir / (directory or draft.name)).resolve()
     if not target_dir.is_relative_to(root_dir):
         raise DraftError("开发数据目录越界")
     desired = draft.members
@@ -497,31 +586,18 @@ def materialize_dev_data(app, kind: str, subject_id: str, *,
             except OSError:
                 pass
 
-    digest = hashlib.sha256()
-    digest.update(str(getattr(app.source, "version", "")).encode("utf-8"))
-    digest.update(b"\0")
-    for rel, raw in sorted(desired.items()):
-        digest.update(rel.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(hashlib.sha256(raw).digest())
-        digest.update(b"\0")
-
     return MaterializedDraft(
-        kind=kind,
+        kind=draft.kind,
         subject_id=draft.subject_id,
         draft_name=draft.name,
         dev_data_dir=target_dir,
-        draft_hash=digest.hexdigest()[:24],
+        draft_hash=draft.draft_hash,
         files=sorted(desired.keys()),
         written=written,
         unchanged=unchanged,
         deleted=deleted,
         revision=draft.revision,
     )
-
-
-def _canonical_json(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _parse_json_stdout(stdout: str, stderr: str, rc: int, tool: str) -> dict[str, Any]:
@@ -567,6 +643,8 @@ class BattleJob:
     result_path: Path
     dev_root: Path
     player_exe: Path
+    binding: dict
+    spec_sha256: str
     status: str = "queued"
     gate: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=_now_iso)
@@ -593,6 +671,8 @@ class BattleJob:
             "kind": self.kind,
             "subjectId": self.subject_id,
             "draftName": self.draft_name,
+            **self.binding,
+            "specSha256": self.spec_sha256,
             "status": self.status,
             "stageLabel": stage_labels.get(self.status, self.status),
             "gate": copy.deepcopy(self.gate),
@@ -753,15 +833,29 @@ class DevRunService:
             args += ["--store-dir", str(cfg.store_dir)]
         return args
 
+    def _candidate(self, config, kind, subject_id, revision, draft_hash):
+        draft = compile_dev_draft(self.app, kind, subject_id, config=config)
+        draft.require_binding(revision, draft_hash)
+        return draft
+
+    def _tool_identity(self, config, wfcheck):
+        return [*self._wfcheck_global_args(config), str(wfcheck), sha256(wfcheck.read_bytes())]
+
     def validate(self, kind: str, subject_id: str, *, all_tables: bool = False,
                  tables: list[str] | None = None, no_l2: bool = False, no_l3: bool = False,
-                 force: bool = False) -> dict[str, Any]:
+                 force: bool = False, revision: int | None = None,
+                 draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
-        canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
-        draft_name = _safe_draft_name(kind, canonical_id)
-        with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
+        draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
+        with self._draft_lock(draft.name):
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
+            if draft.trial is not None:
+                from .devrun_character_baseline import frozen_root
+
+                mat = _write_dev_data(draft, frozen_root(cfg, draft.draft_hash), directory="d")
+            else:
+                mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
             clean_tables = sorted({str(t).strip() for t in (tables or []) if str(t).strip()})
             cache_key = _canonical_json({
                 "op": "validate",
@@ -771,12 +865,11 @@ class DevRunService:
                 "tables": clean_tables,
                 "noL2": bool(no_l2),
                 "noL3": bool(no_l3),
-                "wfcheck": str(wfcheck),
+                "wfcheck": self._tool_identity(cfg, wfcheck),
             })
             hit = None if force else self._cache_get(cache_key)
             if hit is not None:
                 hit["cached"] = True
-                hit["revision"] = mat.revision
                 return hit
 
             cmd = [
@@ -803,13 +896,14 @@ class DevRunService:
                 timeout=300,
                 creationflags=_CREATE_NO_WINDOW,
             )
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             payload = _parse_json_stdout(proc.stdout, proc.stderr, proc.returncode, "wfcheck validate")
-            payload["cached"] = False
-            payload["draftHash"] = mat.draft_hash
+            if "issues" not in payload:
+                raise DraftError(payload.get("message") or payload.get("error") or "wfcheck 未返回校验报告")
+            payload.update(draft.binding(), cached=False)
             payload["draftName"] = mat.draft_name
             payload["devDataDir"] = str(mat.dev_data_dir)
             payload["files"] = mat.files
-            payload["revision"] = mat.revision
             self._cache_put(cache_key, payload)
             return payload
 
@@ -817,25 +911,36 @@ class DevRunService:
         if not isinstance(spec, dict):
             raise DraftError("spec 必须是 JSON 对象")
         cleaned = copy.deepcopy(spec)
-        quest_id = cleaned.get("quest_id", cleaned.get("questId"))
-        try:
-            qid_int = int(quest_id)
-        except (TypeError, ValueError):
-            qid_int = 0
-        if qid_int <= 0:
-            raise DraftError("spec.quest_id 必须是正整数")
-        cleaned["quest_id"] = qid_int
+        cleaned.update(self._quest_identity(cleaned))
         cleaned.pop("questId", None)
-        if "quest_category" not in cleaned:
-            cleaned["quest_category"] = cleaned.pop("questCategory", 15)
+        cleaned.pop("questCategory", None)
         party = cleaned.get("party")
         if not isinstance(party, dict):
             raise DraftError("spec.party 必须是对象")
         return cleaned
 
+    @staticmethod
+    def _quest_identity(spec):
+        value = spec.get("quest_id", spec.get("questId"))
+        if (type(value) not in (int, str) or not re.fullmatch(r"[0-9]{1,10}", str(value))
+                or not 1 <= int(value) <= 2_147_483_647):
+            raise DraftError("spec.quest_id 必须是有效正整数")
+        raw_category = spec.get("quest_category", spec.get("questCategory", 15))
+        if type(raw_category) not in (int, str):
+            raise DraftError("spec.quest_category 必须是类别编号或名称")
+        category = quest_category(raw_category)
+        if ((isinstance(category, int) and not 1 <= category <= 2_147_483_647)
+                or (isinstance(category, str) and not re.fullmatch(r"[A-Za-z][A-Za-z_-]*", category.strip()))):
+            raise DraftError("spec.quest_category 无效")
+        if category == 26:
+            raise DraftError("共同决战仅支持校验和导出")
+        return {"quest_id": int(value), "quest_category": category}
+
     def simulate(self, kind: str, subject_id: str, *, spec: dict[str, Any], seeds: int = 3,
                  seed_list: list[str] | None = None, baseline_dir: str = "default",
-                 request_id: str | None = None) -> dict[str, Any]:
+                 request_id: str | None = None, revision: int | None = None,
+                 draft_hash: str | None = None, baseline_quest: dict | None = None,
+                 baseline_hash: str | None = None, baseline_character: str | None = None) -> dict[str, Any]:
         cfg = self.config()
         wfcheck = self._require_wfcheck(cfg)
         try:
@@ -848,23 +953,36 @@ class DevRunService:
         clean_spec.pop("result_path", None)
         clean_spec.pop("resultPath", None)
         clean_seed_list = [str(s).strip() for s in (seed_list or []) if str(s).strip()]
-        canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
-        draft_name = _safe_draft_name(kind, canonical_id)
+        if baseline_quest is not None:
+            if not isinstance(baseline_quest, dict) or not ({"quest_category", "questCategory"} & baseline_quest.keys()):
+                raise DraftError("baselineQuest 必须包含关卡类别和 ID")
+            baseline_quest = self._quest_identity(baseline_quest)
+        draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
+        from .stage_devrun import require_trial_entry
 
-        with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
-            params_hash = hashlib.sha256(_canonical_json({
+        require_trial_entry(draft, clean_spec)
+        if draft.trial is not None:
+            if baseline_quest is not None:
+                raise DraftError("正式角色请用冻结修订或指定母本作为基线")
+            return self._simulate_character(cfg, wfcheck, draft, clean_spec, seed_count,
+                                            clean_seed_list, baseline_dir, baseline_hash,
+                                            baseline_character, request_id)
+        if baseline_hash or baseline_character:
+            raise DraftError("冻结修订和指定母本对照仅用于正式新角色")
+        baseline = resolve_baseline(cfg, clean_spec, baseline_dir, baseline_quest)
+
+        with self._draft_lock(draft.name):
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
+            require_baseline_current(cfg, baseline)
+            mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
+            cache_key = _canonical_json({
+                "op": "simulate",
+                "hash": mat.draft_hash,
                 "spec": clean_spec,
                 "seeds": seed_count,
                 "seedList": clean_seed_list,
-                "baselineDir": baseline_dir,
-            }).encode("utf-8")).hexdigest()[:20]
-            cache_key = _canonical_json({
-                "op": "simulate",
-                "draft": mat.draft_name,
-                "hash": mat.draft_hash,
-                "params": params_hash,
-                "wfcheck": str(wfcheck),
+                "baseline": baseline.cache_identity(),
+                "wfcheck": self._tool_identity(cfg, wfcheck),
             })
             hit = self._cache_get(cache_key)
             if hit is not None:
@@ -874,8 +992,9 @@ class DevRunService:
 
             specs_dir = cfg.dev_root / "specs"
             specs_dir.mkdir(parents=True, exist_ok=True)
-            spec_path = specs_dir / f"{mat.draft_name}-{params_hash}.spec.json"
-            spec_path.write_text(json.dumps(clean_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            params_hash = sha256(cache_key.encode("utf-8"))
+            spec_path = specs_dir / f"{params_hash}.json"
+            spec_path.write_text(_canonical_json(clean_spec) + "\n", encoding="utf-8")
 
             cmd = [
                 sys.executable, "-B", str(wfcheck),
@@ -884,61 +1003,138 @@ class DevRunService:
                 "--spec", str(spec_path),
                 "--seeds", str(seed_count),
                 "--dev-data-dir", str(mat.dev_data_dir),
-                "--baseline-dir", str(baseline_dir or "default"),
             ]
             if clean_seed_list:
                 cmd += ["--seed-list", ",".join(clean_seed_list)]
+            if baseline.directory is not None:
+                cmd += ["--baseline-dir", baseline.directory]
+            payload = self._simulate_process(cmd, request_id)
+            if baseline.reference is not None and payload.get("runs"):
+                ref_path = specs_dir / f"{params_hash}-reference.json"
+                ref_path.write_text(_canonical_json({**clean_spec, **baseline.reference}) + "\n", encoding="utf-8")
+                ref_cmd = cmd.copy()
+                ref_cmd[ref_cmd.index("--spec") + 1] = str(ref_path)
+                index = ref_cmd.index("--dev-data-dir")
+                del ref_cmd[index:index + 2]
+                reference = self._simulate_process(ref_cmd, request_id)
+                compare_reference(payload, reference)
 
-            if request_id and request_id in self._cancelled_requests:
-                self._cancelled_requests.discard(request_id)
-                raise DraftError("预演已取消")
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
+            require_baseline_current(cfg, baseline)
+            annotate_baseline(payload, baseline)
+            if "runs" not in payload:
+                raise DraftError(payload.get("message") or payload.get("error") or "wfcheck 未返回预演报告")
+            payload.update(draft.binding(), cached=False, draftName=mat.draft_name,
+                           devDataDir=str(mat.dev_data_dir), files=mat.files, spec=clean_spec)
+            if payload.get("ok"):
+                self._cache_put(cache_key, payload)
+                self._record_last_simulate(mat.draft_name, clean_spec, payload)
+            return payload
 
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=_CREATE_NO_WINDOW,
-            )
+    def _simulate_character(self, cfg, wfcheck, draft, spec, seeds, seed_list,
+                            baseline_dir, baseline_hash, baseline_character, request_id):
+        from .devrun_character import baseline_spec
+        from .devrun_character_baseline import compare_runs, formal_baseline, frozen_root
+
+        with self._draft_lock(draft.name):
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
+            baseline = formal_baseline(self.app, cfg, draft, spec, baseline_dir,
+                                       baseline_hash, baseline_character)
+            root = frozen_root(cfg, draft.draft_hash)
+            manifest = root / "candidate.json"
+            if manifest.exists() and manifest.read_text(encoding="utf-8").strip() != _canonical_json(draft.manifest()):
+                raise DraftError("冻结目录的候选哈希不一致")
+            cache_key = _canonical_json({
+                "op": "simulate", "hash": draft.draft_hash, "spec": spec, "seeds": seeds,
+                "seedList": seed_list, "baseline": baseline.label,
+                "wfcheck": self._tool_identity(cfg, wfcheck),
+            })
+            hit = self._cache_get(cache_key)
+            if hit is not None:
+                hit["cached"] = True
+                self._record_last_simulate(draft.name, spec, hit)
+                return hit
+            mat = _write_dev_data(draft, root, directory="d")
+            specs = cfg.dev_root / "specs"
+            specs.mkdir(parents=True, exist_ok=True)
+            stem = sha256(cache_key.encode("utf-8"))
+
+            def run(suffix, run_spec, data_dir):
+                path = specs / f"{stem}{suffix}.json"
+                path.write_text(_canonical_json(run_spec) + "\n", encoding="utf-8")
+                cmd = [sys.executable, "-B", str(wfcheck), *self._wfcheck_global_args(cfg),
+                       "simulate", "--spec", str(path), "--seeds", str(seeds)]
+                if data_dir is not None:
+                    cmd += ["--dev-data-dir", str(data_dir)]
+                if seed_list:
+                    cmd += ["--seed-list", ",".join(seed_list)]
+                return self._simulate_process(cmd, request_id)
+
+            payload = run("", spec, mat.dev_data_dir)
+            if baseline.character is not None:
+                before = run("-baseline", baseline_spec(spec, draft.trial["character"], baseline.character),
+                             baseline.data_dir)
+                compare_runs(payload, before)
+            require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
+            if not manifest.exists() and payload.get("runs") and all(
+                    not result.get("exception") for result in payload["runs"]):
+                temporary = manifest.with_suffix(f".{secrets.token_hex(4)}.tmp")
+                try:
+                    temporary.write_text(_canonical_json(draft.manifest()) + "\n", encoding="utf-8")
+                    temporary.replace(manifest)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            payload.update(draft.binding(), cached=False, draftName=mat.draft_name,
+                           devDataDir=str(mat.dev_data_dir), files=mat.files, spec=spec,
+                           baseline=baseline.label)
+            if payload.get("ok"):
+                self._cache_put(cache_key, payload)
+                self._record_last_simulate(draft.name, spec, payload)
+            return payload
+
+    def _simulate_process(self, cmd, request_id):
+        if request_id and request_id in self._cancelled_requests:
+            self._cancelled_requests.discard(request_id)
+            raise DraftError("预演已取消")
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if request_id:
+            with self._lock:
+                self._active_procs[request_id] = proc
+        try:
+            stdout, stderr = proc.communicate(timeout=600)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise DraftError("wfcheck simulate 执行超时") from None
+        finally:
             if request_id:
                 with self._lock:
-                    self._active_procs[request_id] = proc
-            try:
-                stdout, stderr = proc.communicate(timeout=600)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise DraftError("wfcheck simulate 执行超时") from None
-            finally:
-                if request_id:
-                    with self._lock:
-                        self._active_procs.pop(request_id, None)
-                        cancelled = request_id in self._cancelled_requests
-                        self._cancelled_requests.discard(request_id)
-                else:
-                    cancelled = False
+                    self._active_procs.pop(request_id, None)
+                    cancelled = request_id in self._cancelled_requests
+                    self._cancelled_requests.discard(request_id)
+            else:
+                cancelled = False
 
-            if cancelled:
-                raise DraftError("预演已取消")
+        if cancelled:
+            raise DraftError("预演已取消")
 
-            payload = _parse_json_stdout(stdout, stderr, proc.returncode, "wfcheck simulate")
-            payload["cached"] = False
-            payload["draftHash"] = mat.draft_hash
-            payload["draftName"] = mat.draft_name
-            payload["devDataDir"] = str(mat.dev_data_dir)
-            payload["files"] = mat.files
-            payload["revision"] = mat.revision
-            payload["spec"] = clean_spec
-            self._cache_put(cache_key, payload)
-            self._record_last_simulate(mat.draft_name, clean_spec, payload)
-            return payload
+        return _parse_json_stdout(stdout, stderr, proc.returncode, "wfcheck simulate")
 
     def _record_last_simulate(self, draft_name: str, spec: dict[str, Any], payload: dict[str, Any]) -> None:
         summary = payload.get("summary") or {}
         entry = {
             "draftName": draft_name,
+            "revision": payload["revision"],
+            "draftHash": payload["draftHash"],
             "questCategory": payload.get("questCategory", spec.get("quest_category")),
             "questId": payload.get("questId", spec.get("quest_id")),
             "clearRate": summary.get("clearRate"),
@@ -951,43 +1147,52 @@ class DevRunService:
 
     def last_simulate(self, kind: str, subject_id: str) -> dict[str, Any] | None:
         try:
-            canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
-            draft_name = _safe_draft_name(kind, canonical_id)
+            draft = compile_dev_draft(self.app, kind, subject_id, config=self.config())
         except DraftError:
             return None
         with self._lock:
-            hit = self._last_simulate.get(draft_name)
-            return copy.deepcopy(hit) if hit else None
+            hit = self._last_simulate.get(draft.name)
+            return copy.deepcopy(hit) if hit and hit["draftHash"] == draft.draft_hash else None
 
-    def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any]) -> dict[str, Any]:
+    def start_battle(self, kind: str, subject_id: str, *, spec: dict[str, Any],
+                     revision: int | None = None, draft_hash: str | None = None) -> dict[str, Any]:
         cfg = self.config()
-        player_exe = self._require_player(cfg)
         clean_spec = self._validate_spec(spec)
-        canonical_id, _, _ = _resolve_subject(self.app, kind, subject_id)
-        draft_name = _safe_draft_name(kind, canonical_id)
+        draft = self._candidate(cfg, kind, subject_id, revision, draft_hash)
+        from .stage_devrun import require_trial_entry
 
-        with self._draft_lock(draft_name):
-            mat = materialize_dev_data(self.app, kind, canonical_id, dev_data_root=cfg.dev_data_root)
+        require_trial_entry(draft, clean_spec)
+        if draft.trial is not None:
+            from .devrun_character import require_character
+
+            require_character(clean_spec, draft.subject_id)
+        player_exe = self._require_player(cfg)
+        require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
 
         job_id = "job-" + secrets.token_hex(6)
         job_dir = (cfg.dev_root / "jobs" / job_id).resolve()
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(parents=True, exist_ok=False)
+        mat = (_write_dev_data(draft, job_dir, directory="d") if draft.trial is not None
+               else _write_dev_data(draft, job_dir / "data"))
+        (job_dir / "candidate.json").write_text(_canonical_json(draft.manifest()) + "\n", encoding="utf-8")
         spec_path = job_dir / "spec.json"
         result_path = job_dir / "result.json"
         clean_spec["result_path"] = str(result_path)
-        spec_path.write_text(json.dumps(clean_spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        spec_path.write_text(_canonical_json(clean_spec) + "\n", encoding="utf-8")
 
         gate = self._gate(cfg)
         job = BattleJob(
             id=job_id,
             kind=kind,
-            subject_id=canonical_id,
-            draft_name=draft_name,
+            subject_id=draft.subject_id,
+            draft_name=draft.name,
             dev_data_dir=mat.dev_data_dir,
             spec_path=spec_path,
             result_path=result_path,
             dev_root=cfg.dev_root.resolve(),
             player_exe=player_exe,
+            binding=draft.binding(),
+            spec_sha256=sha256(spec_path.read_bytes()),
             status="queued",
             gate=gate.inspect(),
         )
@@ -999,14 +1204,15 @@ class DevRunService:
 
         worker = threading.Thread(
             target=self._run_battle_job,
-            args=(job, gate),
+            args=(job, gate, cfg, draft),
             name=f"devrun-battle-{job_id}",
             daemon=True,
         )
         worker.start()
         return job.snapshot()
 
-    def _run_battle_job(self, job: BattleJob, gate: UnityGateAdapter) -> None:
+    def _run_battle_job(self, job: BattleJob, gate: UnityGateAdapter, config: DevRunConfig,
+                        draft: CompiledDevDraft) -> None:
         label = f"studio-devrun-{job.id}"
         slot_path: Path | None = None
         try:
@@ -1032,6 +1238,12 @@ class DevRunService:
             job.started_at = _now_iso()
             job.gate = gate.inspect()
 
+            require_current_base(draft, config, server_dir=getattr(self.app, "server_dir", None))
+            actual = {path.relative_to(job.dev_data_dir).as_posix(): sha256(path.read_bytes())
+                      for path in job.dev_data_dir.rglob("*") if path.is_file()}
+            if (actual != draft.manifest()["members"]
+                    or sha256(job.spec_path.read_bytes()) != job.spec_sha256):
+                raise DraftError("排队试战的候选数据或战斗规格已变化")
             cmd = _player_command(job.player_exe, job.dev_data_dir, job.spec_path, job.dev_root)
             proc = subprocess.Popen(
                 cmd,
@@ -1122,14 +1334,30 @@ class DevRunService:
             return {"ok": True, "id": job_id, "status": "cancelling"}
         return {"ok": False, "id": job_id, "status": "not_found"}
 
-    def presets(self, *, character_id: str | None = None, element: str | None = None) -> dict[str, Any]:
+    def presets(self, *, character_id: str | None = None, element: str | None = None,
+                revision: int | None = None) -> dict[str, Any]:
         """Build default full-level same-element party and solo party presets."""
+        draft, candidate, trial_specs, effective_equipment = None, None, {}, None
         chars = self.app.character_list()
+        if character_id:
+            cid, store, changeset = _resolve_subject(self.app, "character", character_id)
+            if changeset and "characterAuthoring" in changeset:
+                from .devrun_base import open_unity_base
+                from .devrun_character import effective_party
+                with open_unity_base(self.config(), version=self.app.source.version) as base:
+                    draft = bind_candidate(
+                        _compile_formal_character(self.app, "character", cid, store, changeset, unity_base=base), base)
+                    draft.require_binding(revision, None)
+                    candidate = draft.trial["character"]
+                    element = draft.trial["element"]
+                    chars, trial_specs, effective_equipment = effective_party(self.app, base, element, cid)
         by_id = {str(c["id"]): c for c in chars}
         target = by_id.get(str(character_id)) if character_id else None
         wanted_el = target["element"] if target else (element or "火")
 
         def char_spec(cid_str: str) -> dict[str, Any]:
+            if candidate is not None:
+                return candidate if cid_str == character_id else trial_specs[cid_str]
             return {
                 "id": int(cid_str),
                 "level": 100,
@@ -1170,7 +1398,9 @@ class DevRunService:
         pool = same_el + others
 
         main_ids: list[str] = []
-        if target and str(target["id"]).isdigit():
+        if candidate is not None:
+            main_ids.append(character_id)
+        elif target and str(target["id"]).isdigit():
             main_ids.append(str(target["id"]))
         for c in pool:
             if len(main_ids) >= 3:
@@ -1187,7 +1417,9 @@ class DevRunService:
 
         equip_ids = list(DEFAULT_EQUIPMENTS)
         try:
-            eq_table = self.app.source.table("equipment")
+            eq_table = effective_equipment if candidate is not None else self.app.source.table("equipment")
+            if candidate is not None and not eq_table:
+                equip_ids = []
             if isinstance(eq_table, dict) and eq_table:
                 available = [eid for eid in DEFAULT_EQUIPMENTS if str(eid) in eq_table]
                 if len(available) < 3:
@@ -1220,6 +1452,7 @@ class DevRunService:
             "ability_soul_ids": [equip_ids[0] if equip_ids else None, None, None],
         }
         return {
+            **({"draftHash": draft.draft_hash, "revision": draft.revision} if draft is not None else {}),
             "element": wanted_el,
             "defaultQuest": dict(DEFAULT_PRACTICE_QUEST),
             "defaultParty": default_party,
