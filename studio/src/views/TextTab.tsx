@@ -313,7 +313,8 @@ function TextFieldEditor({ field, label, value, original, multiline, disabled, e
     onFocus: () => { focusValue.current = value; }, onKeyDown: onKey,
   };
   return (
-    <div class="text-field">
+    <div class="text-field" data-authoring-field={field.surface === "character_text" ? "character_text." + field.column
+      : field.key ? "custom." + field.key : undefined}>
       <TranslationBadge value={value !== field.value ? { source: "人工", uncertain: false, reason: "正在编辑", evidence: [] } : field.translation} />
       {label ? <span class="field-label">{label}</span> : null}
       {multiline ? <textarea rows={Math.min(8, Math.max(2, value.split("\n").length + 1, Math.ceil(value.length / 64) + 1))} {...props} /> : <input {...props} />}

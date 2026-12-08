@@ -533,7 +533,7 @@ export const drafts = {
   saveVoice: (cid: string, body: { voice: string; audio: string; filename: string }) =>
     notify(cid, post<WriteResult>(`/api/drafts/${cid}/voice`, body)),
   revert: (cid: string, change: string) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/changes/${change}/revert`, {})),
-  save: (cid: string) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/save`, {})),
+  save: (cid: string, expectedRevision?: number) => notify(cid, post<WriteResult>(`/api/drafts/${cid}/save`, { expectedRevision })),
 };
 
 // ---------------------------------------------------------------------------

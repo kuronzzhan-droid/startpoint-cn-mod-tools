@@ -37,6 +37,7 @@ export function DevRunDock({
   initialQuest,
   siblingQuests,
   inDrawer,
+  formalCharacter,
   onLocateIssue,
 }: {
   kind: DevRunKind;
@@ -48,6 +49,7 @@ export function DevRunDock({
   initialQuest?: DevRunQuestOption;
   siblingQuests?: DevRunQuestOption[];
   inDrawer?: boolean;
+  formalCharacter?: boolean;
   onLocateIssue?: (issue: ValidationIssue) => boolean;
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
@@ -121,6 +123,7 @@ export function DevRunDock({
         settings={settings}
         onSettingsChange={setSettings}
         currentCharacterId={characterId}
+        formalCharacter={formalCharacter}
       />
       <BattleCard
         kind={kind}

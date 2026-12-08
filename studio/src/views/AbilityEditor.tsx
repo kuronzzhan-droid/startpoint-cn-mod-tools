@@ -542,7 +542,7 @@ function CellInput({ label, hint, index, value, base, text, bare, problem, disab
   const changed = base !== undefined && value !== base;
   const commit = () => { if (local !== value) onCommit(local); };
   const input = (
-    <input class={"cell" + (changed ? " changed" : "") + (text ? " text" : "") + (problem ? " problem" : "")} value={local} aria-label={label || `c${index}`}
+    <input data-devrun-column={index} class={"cell" + (changed ? " changed" : "") + (text ? " text" : "") + (problem ? " problem" : "")} value={local} aria-label={label || `c${index}`}
       disabled={disabled}
       title={changed ? `改动前：${base === "" ? "（空）" : base}` : text ? "玩家可见文本：在「文案」页改" : `c${index}`}
       onInput={(e) => setLocal((e.target as HTMLInputElement).value)}

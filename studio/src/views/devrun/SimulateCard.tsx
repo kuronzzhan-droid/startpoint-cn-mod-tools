@@ -34,6 +34,7 @@ export function SimulateCard({
   settings,
   onSettingsChange,
   currentCharacterId,
+  formalCharacter,
 }: {
   kind: DevRunKind;
   subjectId: string;
@@ -53,7 +54,14 @@ export function SimulateCard({
   settings: DevBattleSettings;
   onSettingsChange: (settings: DevBattleSettings) => void;
   currentCharacterId?: string;
+  formalCharacter?: boolean;
 }) {
+  const [comparison, setComparison] = useState<"default" | "draft" | "reference">("default");
+  const [frozenHash, setFrozenHash] = useState("");
+  const [referenceId, setReferenceId] = useState("");
+  const comparisonReady = comparison === "default" || (
+    comparison === "draft" ? /^[0-9a-f]{64}$/.test(frozenHash.trim()) : /^[1-9]\d{0,8}$/.test(referenceId.trim())
+  );
   const [seeds, setSeeds] = useState<number>(3);
   const [teamModalOpen, setTeamModalOpen] = useState(false);
 
@@ -131,7 +139,7 @@ export function SimulateCard({
   const wfAvailable = status ? status.wfcheck.available : true;
 
   const runSimulate = () => {
-    if (!party) return;
+    if (!party || !comparisonReady) return;
     const spec = devBattleSpec(selectedQuest, party, settings);
 
     abortRef.current?.abort();
@@ -147,7 +155,9 @@ export function SimulateCard({
     }
 
     devrunApi.simulate(
-      { kind, id: subjectId, ...candidate, spec, seeds, requestId },
+      { kind, id: subjectId, ...candidate, spec, seeds, requestId,
+        baselineDraftHash: formalCharacter && comparison === "draft" ? frozenHash.trim() : undefined,
+        baselineCharacterId: formalCharacter && comparison === "reference" ? referenceId.trim() : undefined },
       controller.signal,
     ).then(
       (res) => {
@@ -278,6 +288,24 @@ export function SimulateCard({
           </div>
         </div>
 
+        {formalCharacter ? <>
+          <div class="devrun-field">
+            <label for="character-trial-comparison">对照</label>
+            <select id="character-trial-comparison" value={comparison}
+              onChange={(e) => setComparison(e.currentTarget.value as typeof comparison)}>
+              <option value="default">默认基底</option>
+              <option value="draft">同 ID 冻结修订</option>
+              <option value="reference">母本</option>
+            </select>
+          </div>
+          {comparison === "draft" ? <div class="devrun-field">
+            <label for="character-trial-hash">候选 SHA</label>
+            <input id="character-trial-hash" value={frozenHash} onInput={(e) => setFrozenHash(e.currentTarget.value)} />
+          </div> : comparison === "reference" ? <div class="devrun-field">
+            <label for="character-trial-donor">母本 ID</label>
+            <input id="character-trial-donor" inputMode="numeric" value={referenceId} onInput={(e) => setReferenceId(e.currentTarget.value)} />
+          </div> : null}
+        </> : null}
         <div class="devrun-field">
           <label>种子数</label>
           <div class="segmented" role="group" aria-label="种子数">
@@ -320,7 +348,7 @@ export function SimulateCard({
           <button
             type="button"
             class="primary"
-            disabled={!wfAvailable || !party}
+            disabled={!wfAvailable || !party || (formalCharacter && !comparisonReady)}
             onClick={runSimulate}
           >
             预演
@@ -338,6 +366,10 @@ export function SimulateCard({
 
       {errorMsg || presetError ? <p class="small error-text" role="alert">{errorMsg || presetError}</p> : null}
       {baseline?.kind === "absent" ? <div class="small muted">当前角色 ID 在基底中缺席</div> : null}
+      {formalCharacter && report?.draftHash ? <details class="small">
+        <summary>本次候选 SHA（修订 {report.revision}）</summary>
+        <code style={{ overflowWrap: "anywhere" }}>{report.draftHash}</code>
+      </details> : null}
       {report?.baselineError ? <p class="small error-text" role="alert">{report.baselineError}</p> : null}
 
       {report && sum ? (
