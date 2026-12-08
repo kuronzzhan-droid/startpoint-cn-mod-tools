@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timezone
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import threading
@@ -52,7 +53,7 @@ def candidate(tmp_path, monkeypatch):
         "import json, sys\nfrom pathlib import Path\n"
         "assert 'validate' in sys.argv\n"
         "assert Path(sys.argv[sys.argv.index('--dev-data-dir')+1]).is_dir()\n"
-        "print(json.dumps({'ok': True, 'issues': []}))\n", encoding="utf-8")
+        "print(json.dumps({'ok': True, 'issues': [], 'summary': {}}))\n", encoding="utf-8")
     config = DevRunConfig(wfcheck=wfcheck, player_exe=tmp_path / "fake_player.py",
                          unity_tree=tree, store_dir=store, dev_root=tmp_path / "runtime",
                          dev_data_root=tmp_path / "materialized")
@@ -70,7 +71,7 @@ def test_same_new_reference_and_bad_baseline(candidate, monkeypatch, tmp_path):
     svc = DevRunService(candidate.app, config_loader=lambda: cfg)
     calls = []
 
-    def simulate(cmd, request_id):
+    def simulate(_cfg, _tool, cmd, _cancel):
         read = lambda flag: cmd[cmd.index(flag) + 1] if flag in cmd else None
         inputs = json.loads(Path(read("--spec")).read_bytes())
         qid = inputs["quest_id"]
@@ -163,19 +164,25 @@ class HeldGate:
         self.slot = slot
 
     def inspect(self):
-        return {"busy": int(not self.resume.is_set()), "slots": 1}
+        return {"available": True, "busy": int(not self.resume.is_set()), "slots": 1}
 
-    def try_acquire(self, _label):
-        return self.slot if self.resume.is_set() else None
+    @contextmanager
+    def player_slot(self, _label, cancel, on_acquired):
+        from wf.studio.devrun_process import Cancelled
 
-    def wait_resource_gate(self, _label):
-        pass
+        try:
+            while not self.resume.wait(0.02):
+                if cancel.is_set():
+                    raise Cancelled()
+            on_acquired()
+            yield {}
+        finally:
+            self.released.set()
 
-    def bind_pid(self, _slot, _pid, _label):
-        pass
-
-    def release(self, _slot):
-        self.released.set()
+    def finish(self, service, job_id):
+        assert self.released.wait(10)
+        service._jobs[job_id].worker.join(timeout=10)
+        return service.get_job(job_id)
 
 
 @pytest.mark.parametrize("drift", ["draft", "base", "loose-data"])
@@ -189,7 +196,7 @@ def test_queue_binds_candidate_and_blocks_changed_inputs(candidate, tmp_path, dr
         f"raw = (arg('--pl-dev-data-dir') / {NEW_LOGICAL!r}).read_text()\n"
         "Path(spec['result_path']).write_text(json.dumps({'clear': True, 'raw': raw}))\n",
         encoding="utf-8")
-    svc = DevRunService(candidate.app, config_loader=lambda: cfg, gate_factory=lambda _: gate, poll_interval=.05)
+    svc = DevRunService(candidate.app, config_loader=lambda: cfg, gate_factory=lambda _: gate)
     first = svc.validate("boss", "practice:3")
     req = {"kind": "boss", "id": "practice:3", "revision": 4, "draftHash": first["draftHash"],
            "spec": spec(3)}
@@ -216,8 +223,7 @@ def test_queue_binds_candidate_and_blocks_changed_inputs(candidate, tmp_path, dr
     else:
         (Path(job["devDataDir"]) / NEW_LOGICAL).write_bytes(b"tampered")
     gate.resume.set()
-    assert gate.released.wait(timeout=10)
-    done = svc.get_job(job["id"])
+    done = gate.finish(svc, job["id"])
     assert done["draftHash"] == first["draftHash"] and done["revision"] == 4
     if drift == "draft":
         assert done["status"] == "completed" and done["result"]["raw"] == "first terrain"

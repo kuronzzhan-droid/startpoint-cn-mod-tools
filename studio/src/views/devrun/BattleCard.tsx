@@ -1,8 +1,8 @@
 // Card C「游戏内试战」: reuses Card B quest/party, skill_demo + fixed seed toggles, gated PC Player job polling.
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
-  BattleJob, devBattleSpec, devrunApi, DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunQuestOption,
-  DevRunStatus, formatNumberCompact, formatSecondsMs, SHARED_BATTLE_NOTICE,
+  battleIsActive, BattleJob, followBattle, questUnavailable, devBattleSpec, devrunApi, DevBattlePartySpec, DevBattleSettings, DevRunCandidateRef, DevRunKind, DevRunQuestOption,
+  DevRunStatus, formatNumberCompact, formatSecondsMs,
 } from "../../devrunApi";
 
 const OUTCOME_LABEL: Record<string, string> = {
@@ -42,67 +42,73 @@ export function BattleCard({
   const [job, setJob] = useState<BattleJob | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const task = useRef<{ id: string; controller: AbortController } | null>(null);
 
-  const stopPolling = () => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
-    }
+  const stop = () => {
+    const current = task.current;
+    task.current = null;
+    if (!current) return;
+    current.controller.abort();
+    devrunApi.cancel(current.id).catch(() => {});
   };
-
-  useEffect(() => () => stopPolling(), []);
 
   useEffect(() => {
-    stopPolling();
     setJob(null);
     setErrorMsg(null);
+    setSubmitting(false);
+    const pageHidden = () => {
+      stop();
+      setJob(null); setSubmitting(false);
+    };
+    window.addEventListener("pagehide", pageHidden);
+    return () => {
+      window.removeEventListener("pagehide", pageHidden);
+      stop();
+    };
   }, [kind, subjectId]);
 
-  const active = job !== null && (job.status === "queued" || job.status === "starting" || job.status === "running");
+  const active = job !== null && battleIsActive(job);
   const playerAvailable = status?.player.available ?? false;
-  const sharedBattle = selectedQuest.quest_category === 26;
+  const unavailable = questUnavailable(selectedQuest);
 
-  const startPolling = (jobId: string) => {
-    stopPolling();
-    pollRef.current = setInterval(() => {
-      devrunApi.job(jobId).then(
-        (snapshot) => {
-          setJob(snapshot);
-          if (snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "cancelled") {
-            stopPolling();
-          }
-        },
-        (err: Error) => {
-          setErrorMsg(err.message);
-          stopPolling();
-        },
-      );
-    }, 800);
-  };
-
-  const launch = () => {
-    if (!party || !playerAvailable || sharedBattle || !selectedQuest.quest_id) return;
+  const launch = async () => {
+    if (!party || !playerAvailable || unavailable || task.current) return;
+    const controller = new AbortController();
+    const request = { id: "job-" + crypto.randomUUID(), controller };
+    task.current = request;
+    setSubmitting(true);
+    setJob(null);
     setErrorMsg(null);
     setCopied(false);
     const spec = devBattleSpec(selectedQuest, party, settings, {
       seed: fixedSeed ? "dev-fixed-seed-001" : "",
       skill_demo: skillDemo,
     });
-    devrunApi.battle({ kind, id: subjectId, ...candidate, spec }).then(
-      (created) => {
-        setJob(created);
-        if (created.status === "queued" || created.status === "starting" || created.status === "running") {
-          startPolling(created.id);
-        }
-      },
-      (err: Error) => setErrorMsg(err.message),
-    );
+    try {
+      const created = await devrunApi.battle({ kind, id: subjectId, ...candidate, spec, requestId: request.id }, controller.signal);
+      if (task.current !== request) return;
+      if (created.id !== request.id) throw new Error("试战任务标识不匹配");
+      setSubmitting(false);
+      await followBattle(created, controller.signal, (snapshot) => {
+        if (task.current === request) setJob(snapshot);
+      });
+    } catch (err) {
+      if (task.current !== request) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setJob(null);
+      stop();
+      setSubmitting(false);
+    } finally {
+      if (task.current === request) {
+        task.current = null;
+        setSubmitting(false);
+      }
+    }
   };
 
   const cancel = () => {
-    if (!job) return;
-    devrunApi.cancel(job.id).catch(() => {});
+    if (task.current) devrunApi.cancel(task.current.id).catch((err: Error) => setErrorMsg(err.message));
   };
 
   const copyStack = () => {
@@ -158,25 +164,25 @@ export function BattleCard({
         <button
           type="button"
           class="primary"
-          disabled={!playerAvailable || !party || active || sharedBattle || !selectedQuest.quest_id}
+          disabled={!playerAvailable || !party || active || submitting || !!unavailable}
           onClick={launch}
         >
-          在游戏里试战
+          {submitting ? "提交中…" : "在游戏里试战"}
         </button>
-        {active ? <button type="button" onClick={cancel}>取消</button> : null}
+        {active || submitting ? <button type="button" onClick={cancel}>取消</button> : null}
         {issueCount > 0 ? <span class="devrun-warn-inline">有校验问题，可能崩溃</span> : null}
       </div>
 
-      {sharedBattle ? <p class="small muted">{SHARED_BATTLE_NOTICE}</p> : null}
       {status && !playerAvailable ? (
         <div class="devrun-player-disabled">
-          <div>{status.player.hint}</div>
+          <div>{status.player.error || status.player.hint}</div>
           <div class="mono small muted">
-            {status.player.path ? `路径：${status.player.path}` : `配置项：${status.player.configKey}`}
+            配置项：{status.player.configKey}
           </div>
         </div>
       ) : null}
 
+      {unavailable ? <p class="small muted">{unavailable}</p> : null}
       {errorMsg ? <p class="small error-text" style={{ margin: 0 }}>{errorMsg}</p> : null}
 
       {job?.revision != null ? <span class="small muted">试战修订 {job.revision}</span> : null}

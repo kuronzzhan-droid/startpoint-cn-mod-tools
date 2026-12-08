@@ -178,8 +178,7 @@ def test_native_mapping_and_one_candidate_across_tools(rig, kind, category, tabl
         assert simulated["summary"]["files"] == validated["summary"]["files"]
         job = post(rig, "battle", {**ref, "spec": spec(category, quest)})
         rig.gate.resume.set()
-        assert rig.gate.released.wait(10)
-        finished = rig.app.devrun.service.get_job(job["id"])
+        finished = rig.gate.finish(rig.app.devrun.service, job["id"])
         assert finished["status"] == "completed", finished
         assert binding(job) == binding(finished) == binding(validated)
         assert finished["entry"] == entry
@@ -288,8 +287,7 @@ def test_server_drift_after_queue_blocks_fake_player(rig):
     target = rig.app.server_dir / "assets/clear_reward.json"
     target.write_bytes(target.read_bytes() + b"\n")
     rig.gate.resume.set()
-    assert rig.gate.released.wait(10)
-    finished = rig.app.devrun.service.get_job(job["id"])
+    finished = rig.gate.finish(rig.app.devrun.service, job["id"])
     assert finished["status"] == "failed"
     assert "assets/clear_reward.json" in finished["error"]
     assert not Path(finished["resultPath"]).exists()

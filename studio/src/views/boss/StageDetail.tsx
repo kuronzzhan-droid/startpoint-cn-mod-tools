@@ -8,6 +8,7 @@ import { ChangesPanel } from "../Changes";
 import { Drawer, ElementBadge, Notice } from "../common";
 import { Loading } from "../Loading";
 import { DevRunDock, useIsNarrowDock } from "../devrun/DevRunDock";
+import { useDevRunValidation } from "../devrun/ValidateCard";
 import { ChecksPanel } from "./BossChecks";
 import { PreviewState } from "./BossParams";
 import { StageOverview } from "./BossStageOverview";
@@ -44,6 +45,8 @@ export function StageDetail({ quest, tab, sub, renderChange }: {
   const reload = () => setRequest((value) => value + 1);
   const link = (target?: string) => href({ work: "content", shop: "boss", quest, tab: target });
   const revision = draft?.changeset.revision;
+  const draftRevision = revision == null ? "base" : String(revision);
+  const validation = useDevRunValidation("boss", quest, bossKey(quest), draftRevision);
   const subject = useMemo(() => bossSubject(quest, revision), [quest, revision]);
   const back = <a class="back" href={href({ work: "content", shop: "boss" })}>← 全部副本</a>;
 
@@ -96,7 +99,7 @@ export function StageDetail({ quest, tab, sub, renderChange }: {
   const element = questElement(String(draft.encounter?.recommendedElement ?? ""));
   const checks = preview?.checks ?? draft.checks;
   const rail = (inDrawer: boolean) => <DevRunDock kind="boss" subjectId={quest}
-    draftListenKey={bossKey(quest)} draftRevision={String(draft.changeset.revision)}
+    validation={validation} draftRevision={draftRevision}
     element={element} initialQuest={stageEntryQuest(entry)} bindStageEntry
     inDrawer={inDrawer} onLocateIssue={locateIssue} />;
 

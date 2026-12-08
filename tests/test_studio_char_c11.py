@@ -7,7 +7,7 @@ import time
 from zipfile import ZipFile
 
 from test_studio_character_authoring import CID, CODE, CREATE, IDENTITY, SPEECH, _response, formal_authoring
-from test_studio_devrun import _write_fake_player
+from test_studio_devrun import _write_fake_player, write_fake_gate
 from wf.studio import devrun_export
 from wf.studio.clone_tables import T
 from wf.studio.devrun import DevRunService, UnityGateAdapter
@@ -43,11 +43,11 @@ else:
     cfg = replace(case.cfg, wfcheck=wfcheck, player_exe=player,
                   dev_data_root=root / "dev-data", dev_root=root / "dev-root")
     app.devrun.service = DevRunService(app, config_loader=lambda: cfg,
-        gate_factory=lambda _: UnityGateAdapter(slot_dir=root / "slots", skip_resource_gate=True),
-        poll_interval=0.05)
+        gate_factory=lambda _: UnityGateAdapter(write_fake_gate(root / "slots")))
     with ZipFile(case.cfg.unity_tree / "Assets/StreamingAssets/wf-fullflow-supplement.zip", "w"):
         pass
-    monkeypatch.setattr(devrun_export, "EXPORT_ROOT", root / "exports")
+    # Leave room for generated action paths under the Windows pytest temp root.
+    monkeypatch.setattr(devrun_export, "EXPORT_ROOT", root.parent / "c11-out")
     monkeypatch.setattr(devrun_export, "local_output", lambda path: path.resolve())
 
 

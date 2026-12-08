@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { onDraftChange } from "../../api";
 import {
-  devrunApi, DevRunCandidateRef, DevRunKind, DevRunStatus, formatSecondsMs, ValidationIssue, ValidationReport,
+  devrunApi, draftRequestRevision, DevRunKind, DevRunStatus, formatSecondsMs, ValidationIssue, ValidationReport,
 } from "../../devrunApi";
 
 const LAYER_LABEL: Record<string, string> = {
@@ -12,7 +12,7 @@ const LAYER_LABEL: Record<string, string> = {
 };
 
 export function useDevRunValidation(
-  kind: DevRunKind, subjectId: string, draftListenKey: string, draftRevision: string, candidate: DevRunCandidateRef = {},
+  kind: DevRunKind, subjectId: string, draftListenKey: string, draftRevision: string,
 ) {
   const [state, setState] = useState<"idle" | "running" | "ok" | "error">("idle");
   const [checked, setChecked] = useState<{ key: string; report: ValidationReport } | null>(null);
@@ -24,8 +24,6 @@ export function useDevRunValidation(
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const candidateRef = useRef(candidate);
-  candidateRef.current = candidate;
 
   const runValidate = async (allTables: boolean, force = false) => {
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -37,9 +35,10 @@ export function useDevRunValidation(
     setState("running");
     setErrorMsg(null);
     try {
-      const res = await devrunApi.validate({ kind, id: subjectId, ...candidateRef.current, allTables, force },
-        controller.signal);
-      if (seq !== seqRef.current || key !== currentKey.current) return;
+      const res = await devrunApi.validate({
+        kind, id: subjectId, revision: draftRequestRevision(draftRevision), allTables, force,
+      }, controller.signal);
+      if (seq !== seqRef.current || key !== currentKey.current || controller.signal.aborted) return;
       setChecked({ key, report: res });
       setState(res.ok && res.issues.length === 0 ? "ok" : "error");
       return res;
@@ -83,7 +82,7 @@ export function useDevRunValidation(
 export function ValidateCard({ validation, status, onLocateIssue }: {
   validation: ReturnType<typeof useDevRunValidation>;
   status: DevRunStatus | null;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const { state, report, errorMsg, runValidate } = validation;
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
@@ -156,8 +155,8 @@ export function ValidateCard({ validation, status, onLocateIssue }: {
                 <button
                   type="button"
                   class="devrun-issue-btn"
-                  onClick={() => {
-                    const jumped = onLocateIssue ? onLocateIssue(issue) : false;
+                  onClick={async () => {
+                    const jumped = onLocateIssue ? await onLocateIssue(issue) : false;
                     if (!jumped) {
                       setExpanded((prev) => ({ ...prev, [idx]: !prev[idx] }));
                     }

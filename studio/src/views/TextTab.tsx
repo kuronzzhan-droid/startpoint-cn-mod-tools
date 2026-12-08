@@ -16,7 +16,8 @@ const STATE_CLASS: Record<string, string> = { 问题: "rs-bad", 待验证: "rs-w
 const MAIN_LABEL: Record<string, string> = { all: "主位限定", some: "部分主位限定", none: "" };
 export const MAIN_ICON = " <icon id='main'>  ";
 
-export function TextTab({ characterId }: { characterId: string }) {
+export function TextTab({ characterId, focusKey }: { characterId: string; focusKey?: string }) {
+  const root = useRef<HTMLDivElement>(null);
   const ws = useWorkspace();
   const [panel, setPanel] = useState<TextPanel | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,6 +38,16 @@ export function TextTab({ characterId }: { characterId: string }) {
     const unsubscribe = onDraftChange((changed) => { if (changed === characterId) load(); });
     return () => { active = false; unsubscribe(); };
   }, [characterId]);
+
+  useEffect(() => {
+    if (!focusKey || !panel) return;
+    const target = Array.from(root.current?.querySelectorAll<HTMLElement>("[data-custom-text-key]") ?? [])
+      .find((node) => node.dataset.customTextKey === focusKey);
+    if (!target) return;
+    target.classList.add("devrun-highlight");
+    target.scrollIntoView({ block: "nearest" });
+    return () => target.classList.remove("devrun-highlight");
+  }, [panel, focusKey]);
 
   if (error) {
     return <Notice kind="error">读取文案失败：{error}{/server_dir|服务端镜像/.test(error) ? "（启动编辑台时需加 --server-dir 指向服务端镜像根）" : ""}</Notice>;
@@ -59,7 +70,7 @@ export function TextTab({ characterId }: { characterId: string }) {
   const unattached = overrides.filter((f) => f.slot === "未挂接");
 
   return (
-    <div class="board text-tab">
+    <div class="board text-tab" ref={root}>
       <p class="hint">
         角色名、称号、技能及队长名同步到客户端与适用的服务器文本镜像。覆盖文案和技能强化文本由客户端读取。
         「待验证」= 规则只认得列举出的写法，没命中不等于合格，需要人工看。
@@ -248,7 +259,7 @@ function CustomEditor({ field, original, owners, label, slot }: {
   const addIcons = () => value.split("\n")
     .map((line) => (line.trim() && !line.startsWith(MAIN_ICON) ? MAIN_ICON + line.replace(/^\s*(<icon id='main'>)?\s*/, "") : line)).join("\n");
   return (
-    <div class="custom-text">
+    <div class="custom-text" data-custom-text-key={field.key}>
       <div class="key-meta">
         <span class="mono small" title="文本键">{field.key}</span>
         {label ? <span class={"tag" + (creating ? " pendingpill" : "")}>{label}</span> : null}

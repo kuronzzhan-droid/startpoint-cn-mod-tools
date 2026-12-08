@@ -1,3 +1,4 @@
+import { useDevRunValidation } from "./devrun/ValidateCard";
 import { lazyView } from "../lazyView";
 import { Loading } from "./Loading";
 import { TranslationBadge } from "./TranslationBadge";
@@ -148,6 +149,9 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
     return () => { active = false; controller?.abort(); unsubscribe(); };
   }, [id]);
 
+  const draftRevision = draft.view?.changeset ? `${draft.view.changeset.revision}-${draft.view.changeset.updatedAt}` : "base";
+  const validation = useDevRunValidation("character", id, id, draftRevision);
+
   if (error && !formal && (draft.view || draft.error)) return <section class="page"><BackLink /><Notice kind="error">读取角色失败：{error}</Notice></section>;
   if (!detail && !formal) return <section class="page"><BackLink /><Loading label={`正在读取角色 ${id}……`} /></section>;
 
@@ -160,9 +164,8 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
   const unwritten = pendingCount(workspace.pending);
   const isAbilityGroup = GROUPS.find((g) => g.id === group)?.ability ?? false;
   const closeDrawer = () => { location.hash = href(link(group, groupSub)); };
-  const draftRevision = draft.view?.changeset ? `${draft.view.changeset.revision}-${draft.view.changeset.updatedAt}` : "base";
 
-  const locateIssue = (issue: ValidationIssue): boolean => {
+  const locateIssue = (issue: ValidationIssue) => {
     const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
     const parsed = parseIssueRowKey(issue.row_key || "");
     const seq = Date.now();
@@ -272,7 +275,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
             <SkillGroupPage detail={detail} sub={groupSub} link={(s) => link("skill", s)}
               onText={() => { location.hash = href(link("text")); }} />
           ) : group === "text" ? (
-            <TextTab characterId={detail.id} />
+            <TextTab characterId={detail.id} focusKey={groupSub} />
           ) : group === "portrait" ? (
             <PortraitEditor characterId={detail.id} />
           ) : group === "pixel" ? (
@@ -290,7 +293,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
           <DevRunDock
             kind="character"
             subjectId={id}
-            draftListenKey={id}
+            validation={validation}
             draftRevision={draftRevision}
             characterId={id}
             element={element}
@@ -304,7 +307,7 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
           <DevRunDock
             kind="character"
             subjectId={id}
-            draftListenKey={id}
+            validation={validation}
             draftRevision={draftRevision}
             characterId={id}
             element={element}

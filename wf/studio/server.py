@@ -532,6 +532,11 @@ def make_handler(app: StudioApp, static_root: Path, guard: WriteGuard):
 def serve(app: StudioApp, *, host: str = "127.0.0.1", port: int = 8790, static_root: Path = DEFAULT_STATIC,
           guard: WriteGuard | None = None, extra_origins=()):
     guard = guard or WriteGuard(port, extra_origins=extra_origins)
-    server = ThreadingHTTPServer((host, port), make_handler(app, static_root, guard))
+    class StudioServer(ThreadingHTTPServer):
+        def server_close(self):
+            super().server_close()
+            app.devrun.service.close()
+
+    server = StudioServer((host, port), make_handler(app, static_root, guard))
     server.guard = guard
     return server

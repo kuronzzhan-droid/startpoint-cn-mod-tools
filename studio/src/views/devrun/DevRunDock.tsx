@@ -8,7 +8,7 @@ import {
 import { BattleCard } from "./BattleCard";
 import { ExportCard } from "./ExportCard";
 import { PartyPresetMode, SimulateCard } from "./SimulateCard";
-import { useDevRunValidation, ValidateCard } from "./ValidateCard";
+import { type useDevRunValidation, ValidateCard } from "./ValidateCard";
 import "./devrun.css";
 
 /** True when viewport width <1280px: DevRunDock collapses to header button「试战」+ Drawer. */
@@ -30,7 +30,7 @@ export function useIsNarrowDock(): boolean {
 export function DevRunDock({
   kind,
   subjectId,
-  draftListenKey,
+  validation,
   draftRevision,
   characterId,
   element,
@@ -44,7 +44,7 @@ export function DevRunDock({
 }: {
   kind: DevRunKind;
   subjectId: string;
-  draftListenKey: string;
+  validation: ReturnType<typeof useDevRunValidation>;
   draftRevision: string;
   characterId?: string;
   element?: string | null;
@@ -54,7 +54,7 @@ export function DevRunDock({
   bindStageEntry?: boolean;
   inDrawer?: boolean;
   formalCharacter?: boolean;
-  onLocateIssue?: (issue: ValidationIssue) => boolean;
+  onLocateIssue?: (issue: ValidationIssue) => boolean | Promise<boolean>;
 }) {
   const [status, setStatus] = useState<DevRunStatus | null>(null);
   const [presets, setPresets] = useState<DevRunPresets | null>(null);
@@ -63,7 +63,6 @@ export function DevRunDock({
   const presetKey = JSON.stringify([kind, subjectId, characterId, element, kind === "character" && draftRevision]);
   const [loadedPresetKey, setLoadedPresetKey] = useState("");
   const presetCandidate = { revision, draftHash: loadedPresetKey === presetKey ? presets?.draftHash : undefined };
-  const validation = useDevRunValidation(kind, subjectId, draftListenKey, draftRevision, presetCandidate);
   const candidate = bindStageEntry ? { revision, draftHash: validation.report?.draftHash } : presetCandidate;
   const issueCount = validation.report?.issues.length ?? 0;
   const [selectedQuest, setSelectedQuest] = useState<DevRunQuestOption>(initialQuest ?? DEFAULT_PRACTICE_QUEST);
