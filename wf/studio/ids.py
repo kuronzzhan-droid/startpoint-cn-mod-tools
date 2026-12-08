@@ -51,13 +51,15 @@ def collect_occupancy(source, drafts_root=None, server_dir=None, *, pf_catalog=N
 
     try:
         collect_tables(source, add)
-        from .pf_catalog import PfCatalog, STANDARD_TYPES, PF_TABLE
-        catalog = pf_catalog if pf_catalog is not None else PfCatalog(source)
-        for key in STANDARD_TYPES:
-            add("power_flip_action", key, key, "builtin", "native PF standard keys")
-        for key in catalog.keys:
-            if catalog._sources[key] == "bundled":
-                add("power_flip_action", key, key, "bundled", PF_TABLE)
+        from contextlib import nullcontext
+        from .pf_catalog import open_pf_catalog, STANDARD_TYPES, PF_TABLE
+        with nullcontext(pf_catalog) if pf_catalog is not None else open_pf_catalog(source) as catalog:
+            for key in STANDARD_TYPES:
+                add("power_flip_action", key, key, "builtin", "native PF standard keys")
+            for key in catalog.keys:
+                for origin in catalog.origins(key):
+                    if origin != "cdn":
+                        add("power_flip_action", key, key, origin, PF_TABLE)
         collect_server(server_dir, add)
         collect_drafts(default_root() if drafts_root is None else drafts_root, add,
                        known_strings=result["string_id"], source=source)

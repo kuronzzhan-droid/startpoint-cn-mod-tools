@@ -1,5 +1,7 @@
 """Boss-only draft storage; kind-qualified selectors never become directory paths."""
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 
 from wf.boss.identity import safe_id, from_directory
@@ -24,22 +26,79 @@ class BossDraftStore(DraftStore):
     def write_transaction(self):
         return _WRITES.hold(self.root.resolve())
 
+    @property
+    def stage_allocation_file(self):
+        return self.root.parent / "stage-allocation.json"
+
+    def stage_segments(self):
+        from wf.boss.stage_numbering import parse_segments
+
+        try:
+            raw = self.stage_allocation_file.read_bytes()
+        except FileNotFoundError:
+            return None
+        return parse_segments(json.loads(raw))
+
+    @contextmanager
+    def stage_numbering_transaction(self, creating):
+        if not creating:
+            yield
+            return
+        lock = self.stage_allocation_file.with_suffix(".lock")
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        # Hold a byte-range lock across allocation and draft save. The OS
+        # releases it when the process exits, including after an interruption.
+        with lock.open("a+b") as stream:
+            stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            yield
+
+    @contextmanager
+    def reserve_segments(self, segments):
+        """Advance before saving the draft. An interrupted write cannot reuse a number."""
+        if segments is None:
+            yield
+            return
+        target = self.stage_allocation_file
+        previous = target.read_bytes() if target.exists() else None
+        raw = json.dumps({"version": 1, "segments": segments}, indent=2).encode("utf-8") + b"\n"
+        _write_allocation(target, raw)
+        try:
+            yield
+        except Exception:
+            if previous is None:
+                target.unlink()
+            else:
+                _write_allocation(target, previous)
+            raise
+
     def stage_reservations(self, except_quest):
-        used = {"quests": set(), "rewards": set()}
+        from wf.boss.stage_shop import added_product_ids
+
+        used = {"quests": set(), "rewards": set(), "products": set()}
 
         def reserve(quest, request):
             if request["operation"] == "create_stage":
                 used["quests"].add(request["questId"])
-                used["rewards"].add(request["questId"])
+                used["rewards"].add(request.get("rewardId", request["questId"]))
             elif request["operation"] == "create_shared":
                 used["quests"].add(quest)
                 used["rewards"].add(str(12_200_000 + int(request["ids"]["event"])))
+            elif request["operation"] == "shop_add":
+                used["products"].add(request["shop"]["productId"])
+            elif request["operation"] == "stage_shop":
+                used["products"].update(added_product_ids(request["spec"]))
 
         def reserve_draft(draft):
             quest = draft.get("characterId")
             for change in draft.get("changes", []):
                 if change.get("kind") == "boss":
-                    for request in change["params"]["requests"][:1]:
+                    for request in change["params"]["requests"]:
                         reserve(quest, request)
 
         def reserve_scene(draft):
@@ -50,6 +109,7 @@ class BossDraftStore(DraftStore):
                 used["quests"].update(tier["quest"] for tier in payload["tiers"])
                 used["rewards"].update(entry["path"][0] for entry in payload["creation"]["tableTargets"]
                                        if entry["logical"] in (SCORE_REWARD, RARE_SCORE_REWARD))
+                used["products"].update(item["id"] for item in payload.get("shops", ()))
 
         for entry in self.characters():
             quest = entry["characterId"]
@@ -71,7 +131,12 @@ class BossDraftStore(DraftStore):
                 quest = exported.get("subjectId", "")
                 if exported.get("kind") == "boss" and quest.startswith("stage:") and quest != except_quest:
                     safe_id(quest)
-                    reserve(quest, {"operation": "create_stage", "questId": quest.split(":")[1]})
+                    legacy_id = quest.split(":")[1]
+                    used["quests"].add(legacy_id)
+                    # P5 Stage exports predating numeric segments used the same
+                    # number for quest and reward. Current segments also keep
+                    # their own durable reward cursor.
+                    used["rewards"].add(legacy_id)
         return used
 
     def directory(self, cid):
@@ -149,6 +214,16 @@ def _read_reservation(filename):
         return json.loads(filename.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}  # A concurrently removed local delivery no longer reserves an ID.
+
+
+def _write_allocation(target, raw):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_suffix(".json.tmp")
+    try:
+        temporary.write_bytes(raw)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _validate_stage_identity(cid, draft):

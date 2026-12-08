@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
+import subprocess
 import sys
 from threading import Barrier
 from types import SimpleNamespace
@@ -23,6 +24,8 @@ from wf.studio.drafts import DraftError, DraftStore
 from wf.studio.server import StudioApp
 
 CREATE = {"operation": "create_stage"}
+FIRST = "1200000"
+SECOND = "1200001"
 MIRROR = "assets/practice_quest.json"
 TERRAIN_DONOR = "battle/terrain/donor.amf3.deflate"
 PRACTICE = s.QUEST_TABLES["practice"]
@@ -92,12 +95,14 @@ def test_blank_http_save_reopen_then_replay_nonempty_candidate_twice(app, monkey
     store = app.boss.store
     original = app.source.stage_base.files.copy()
     preview = send(app, "POST", "/drafts", CREATE, {"preview": ["true"]})
-    assert preview["questId"] == "stage:2" and not store.root.exists()
+    assert preview["questId"] == f"stage:{FIRST}" and not store.root.exists()
+    assert not store.stage_allocation_file.exists()
     created = send(app, "POST", "/drafts", CREATE)
     quest = created["questId"]
     url = "/drafts/" + quote(quest, safe="")
     assert created["allocation"] == preview["allocation"]
-    assert created["changeset"]["changes"][0]["params"]["requests"] == [{**CREATE, "questId": "2"}]
+    assert created["changeset"]["changes"][0]["params"]["requests"] == [
+        {**CREATE, "questId": FIRST, "rewardId": created["allocation"]["reward"]}]
     assert send(app, "POST", url + "/save", {"expectedRevision": 1})["status"]["state"] == "saved"
 
     reopened = StudioApp(app.source, drafts=DraftStore(store.root.parent), server_dir=app.server_dir)
@@ -119,11 +124,11 @@ def test_blank_http_save_reopen_then_replay_nonempty_candidate_twice(app, monkey
     assert first == second
     members, servers, _, changes, checks = first
     assert len(members) == 3 and len(changes) == 3 and len(checks) == 1
-    assert codec.parse_node(members["common", PRACTICE]) == {"1": "other_folder", "2": "fixtures,custom"}
+    assert codec.parse_node(members["common", PRACTICE]) == {"1": "other_folder", FIRST: "fixtures,custom"}
     assert codec.parse_node(members["common", s.FIELD])["donor"] == "untouched,csv"
     assert members["common", response["allocation"]["terrain"]] == original[TERRAIN_DONOR]
     assert b'"unrelated" : { "flag": true }' in servers[MIRROR]
-    assert json.loads(servers[MIRROR])["2"]["rankPointReward"] == 0
+    assert json.loads(servers[MIRROR])[FIRST]["rankPointReward"] == 0
     assert app.source.stage_base.files == original
     assert (app.server_dir / MIRROR).read_bytes() == b'{ "unrelated" : { "flag": true } }\n'
 
@@ -142,10 +147,45 @@ def test_concurrent_creates_allocate_distinct_ids_even_across_editors(app):
         first = workers.submit(create)
         second = workers.submit(create)
         left, right = (job.result(timeout=10) for job in (first, second))
-    assert {left["questId"], right["questId"]} == {"stage:2", "stage:3"}
-    for key in allocation("2"):
+    assert {left["questId"], right["questId"]} == {f"stage:{FIRST}", f"stage:{SECOND}"}
+    for key in allocation(FIRST):
         assert left["allocation"][key] != right["allocation"][key]
     assert len(files(store.root)) == 2
+
+
+def test_shared_project_numbering_serializes_separate_studio_processes(app):
+    script = """
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+sys.path.insert(0, 'tests')
+from test_studio_stage_draft import CREATE, EffectiveBase
+from wf.studio.boss import BossDraftStore, BossEditor
+root, mirror = map(Path, sys.argv[1:])
+editor = BossEditor(SimpleNamespace(stage_base=EffectiveBase()),
+                    store=BossDraftStore(root, delivery_roots=()), server_dir=mirror)
+print('ready', flush=True)
+sys.stdin.readline()
+print(json.dumps(editor.apply('new', CREATE)['allocation']))
+"""
+    args = [sys.executable, "-B", "-c", script, str(app.boss.store.root), str(app.server_dir)]
+    ready = Barrier(2)
+
+    def create():
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              encoding="utf-8") as child:
+            assert child.stdout.readline().strip() == "ready"
+            ready.wait(timeout=15)
+            stdout, stderr = child.communicate("\n", timeout=20)
+            assert child.returncode == 0, stderr
+            return json.loads(stdout)
+
+    with ThreadPoolExecutor(2) as workers:
+        jobs = [workers.submit(create) for _ in range(2)]
+        left, right = (job.result(timeout=35) for job in jobs)
+    assert {left["quest"], right["quest"]} == {FIRST, SECOND}
+    assert left["reward"] != right["reward"]
 
 
 def test_stale_revision_and_draft_collision_leave_all_files_unchanged(app, monkeypatch):
@@ -165,7 +205,9 @@ def test_stale_revision_and_draft_collision_leave_all_files_unchanged(app, monke
 @pytest.mark.parametrize("occupied", ["quest", "fieldData", "field", "zone", "boss", "reward",
                                        "terrain", "mirror", "delivery", "export"])
 def test_allocation_rechecks_each_identity_before_writing(app, occupied):
-    ids = allocation("17")
+    editor = app.boss.editor
+    created = editor.apply("new", CREATE)
+    ids = created["allocation"]
     base = app.source.stage_base
     tables = {"quest": PRACTICE, "fieldData": s.FIELD_DATA, "field": s.FIELD, "zone": s.ZONE,
               "boss": s.GENERAL_BOSS, "reward": s.SCORE_REWARD}
@@ -174,22 +216,27 @@ def test_allocation_rechecks_each_identity_before_writing(app, occupied):
     elif occupied == "terrain":
         base.files[ids["terrain"]] = b"occupied"
     elif occupied == "mirror":
-        (app.server_dir / MIRROR).write_text('{"17": {}}', encoding="utf-8")
+        (app.server_dir / MIRROR).write_text(json.dumps({FIRST: {}}), encoding="utf-8")
     else:
         target = app.boss.store.delivery_roots[0] / "delivered"
         if occupied == "export":
-            payload = {"kind": "boss", "subjectId": "stage:17"}
+            other = str(int(FIRST) + 1)
+            payload = {"kind": "boss", "subjectId": f"stage:{other}"}
             name = "export.json"
         else:
             target = target / "inputs"
-            payload = {"subjectKind": "boss", "characterId": "stage:17", "changes": [
-                {"kind": "boss", "params": {"requests": [{**CREATE, "questId": "17"}]}}]}
+            payload = {"payload": {"creation": {"tableTargets": []}, "tiers": [{"quest": FIRST}]}}
             name = "draft.json"
         target.mkdir(parents=True)
         (target / name).write_text(json.dumps(payload), encoding="utf-8")
-    response = send(app, "POST", "/drafts", {**CREATE, "questId": "17"}, status=400)
-    assert "collision" in str(response)
-    assert not app.boss.store.root.exists()
+    before = files(editor.store.root)
+    if occupied == "export":
+        with pytest.raises(DraftError, match="collision"):
+            editor.apply("new", {**CREATE, "questId": other})
+    else:
+        with pytest.raises(DraftError, match="collision"):
+            editor.save(created["questId"], 1)
+    assert files(editor.store.root) == before
 
 
 @pytest.mark.parametrize("error", ["table", "resource", "server", "duplicate", "blocking"])
@@ -245,17 +292,19 @@ def test_replay_and_save_recheck_drift(app, drift):
     assert files(editor.store.root) == before
 
 
-def test_own_export_preserves_replay_and_prevents_reuse_after_revert(app):
+@pytest.mark.parametrize("exported", [False, True])
+def test_no_reuse_after_revert_with_or_without_export(app, exported):
     editor = app.boss.editor
     created = editor.apply("new", CREATE)
     quest = created["questId"]
     path = editor.store.delivery_roots[0] / "own-export"
-    path.mkdir(parents=True)
-    (path / "export.json").write_text(json.dumps({"kind": "boss", "subjectId": quest}), encoding="utf-8")
+    if exported:
+        path.mkdir(parents=True)
+        (path / "export.json").write_text(json.dumps({"kind": "boss", "subjectId": quest}), encoding="utf-8")
     assert editor.save(quest, 1)["savedRevision"] == 1
     send(app, "POST", "/drafts/" + quote(quest, safe="") + "/changes/" + created["change"]["id"] + "/revert",
          {"expectedRevision": 1})
-    assert editor.apply("new", CREATE)["questId"] == "stage:3"
+    assert editor.apply("new", CREATE)["questId"] == f"stage:{SECOND}"
 
 
 def test_malformed_explicit_quest_is_rejected_in_preview_and_apply(app):
@@ -311,7 +360,28 @@ def test_failed_atomic_replace_leaves_no_stage_files_and_can_retry(app, monkeypa
         with pytest.raises(DraftError, match="injected replace failure"):
             editor.apply("new", CREATE)
     assert not files(editor.store.root)
-    assert editor.apply("new", CREATE)["questId"] == "stage:2"
+    assert not editor.store.stage_allocation_file.exists()
+    assert editor.apply("new", CREATE)["questId"] == f"stage:{FIRST}"
+
+
+def test_failed_draft_save_restores_existing_allocation_cursor(app, monkeypatch):
+    editor = app.boss.editor
+    editor.apply("new", CREATE)
+    marker = editor.store.stage_allocation_file
+    prior_bytes = marker.read_bytes()
+    replace_file = drafts.os.replace
+    with monkeypatch.context() as scoped:
+        def fail_replace(temporary, final):
+            if final.name == "changeset.json":
+                raise OSError("injected draft write failure")
+            replace_file(temporary, final)
+
+        scoped.setattr(drafts.os, "replace", fail_replace)
+        with pytest.raises(DraftError, match="draft write failure"):
+            editor.apply("new", CREATE)
+    assert marker.read_bytes() == prior_bytes
+    assert not editor.store.directory(f"stage:{SECOND}").exists()
+    assert editor.apply("new", CREATE)["questId"] == f"stage:{SECOND}"
 
 
 def test_create_shared_and_old_saved_draft_still_replay(app):
@@ -325,3 +395,39 @@ def test_create_shared_and_old_saved_draft_still_replay(app):
     assert old["changes"][0]["params"]["requests"][0]["operation"] == "create_shared"
     assert "stage" not in old["characterId"]
     assert compile_boss(app.source, reopened, old, server_dir=app.server_dir)["client"]
+
+
+def test_stage_segments_persist_across_base_growth_and_reward_namespace_is_independent(app):
+    editor = app.boss.editor
+    base = app.source.stage_base
+    base.files[s.SCORE_REWARD] = codec.build_node({"2103456": {"1": "reward"}})
+    first = editor.apply("new", CREATE)["allocation"]
+    assert (first["quest"], first["reward"]) == (FIRST, "2300000")
+    base.files[PRACTICE] = codec.build_node({"1": "other_folder", "4100000": "later"})
+    base.files[s.SCORE_REWARD] = codec.build_node({"5400000": {"1": "reward"}})
+    reopened = BossEditor(app.source, store=BossDraftStore(editor.store.root), server_dir=app.server_dir)
+    second = reopened.apply("new", CREATE)["allocation"]
+    assert (second["quest"], second["reward"]) == (SECOND, "2300001")
+    segments = reopened.store.stage_segments()
+    assert (segments["quest"]["start"], segments["reward"]["start"]) == (int(FIRST), 2300000)
+    assert (segments["quest"]["next"], segments["reward"]["next"]) == (1200002, 2300002)
+
+
+def test_limited_namespace_falls_back_to_highest_free_contiguous_segment(app):
+    base = app.source.stage_base
+    base.files[PRACTICE] = codec.build_node({"999999998": "folder", "999995002": "folder"})
+    result = app.boss.editor.apply("new", CREATE)
+    assert result["allocation"]["quest"] == "999985002"
+    assert app.boss.store.stage_segments()["quest"] == {
+        "start": 999985002, "end": 999995001, "next": 999985003}
+
+
+def test_manual_quest_outside_segment_and_supplied_reward_are_rejected_without_allocation(app):
+    editor = app.boss.editor
+    with pytest.raises(DraftError, match="next available quest ID"):
+        editor.apply("new", {**CREATE, "questId": "92"})
+    with pytest.raises(DraftError, match="assigned"):
+        editor.apply("new", {**CREATE, "rewardId": "12"})
+    assert not editor.store.stage_allocation_file.exists()
+    assert not editor.store.root.exists()
+    assert editor.apply("new", {**CREATE, "questId": FIRST})["allocation"]["quest"] == FIRST

@@ -1,5 +1,5 @@
 // 强化弹射动作工坊 backend wrappers (contract: docs/studio/pf-actions.md 「前端对接：HTTP」).
-// Templates merge view CDN keys and the target APK's bundled table; preview never writes or reserves.
+// PF inputs come from the configured Unity base or the legacy view.
 import { Changeset, DraftChange, DraftStatus, get, notifyDraft, RuleResult } from "./api";
 
 const enc = encodeURIComponent;
@@ -8,6 +8,14 @@ export const PF_ELEMENTS = ["火", "水", "雷", "风", "光", "暗"] as const;
 export type PfElement = (typeof PF_ELEMENTS)[number];
 export const PF_KEY = /^[a-z][a-z0-9_]{0,79}$/;
 export const PF_EFFECT_TARGET = /^battle\/effect\/skill_unique\/[A-Za-z0-9_/-]+\/?$/;
+
+const SOURCE_LABEL: Record<string, string> = {
+  cdn: "CDN", bundled: "APK 内置", "unity-cdn": "Unity CDN", "unity-bundled": "Unity 内置", builtin: "标准 PF 键",
+};
+
+export function pfSourceLabel(source: string): string {
+  return SOURCE_LABEL[source] ?? source;
+}
 
 export interface PfLevelNominal { level: number; nominalMultiplier: number | null }
 

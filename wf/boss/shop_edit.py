@@ -35,25 +35,38 @@ def reserve(occupied, start, requested=None, *, limit=2147483647):
     return str(start)
 
 
-def image_reference(state, reference):
-    if not isinstance(reference, str) or not reference or any(t in reference for t in ("..", "\\", ":")):
+def image_reference(state, reference, *, atlases=False):
+    if (not isinstance(reference, str) or not reference or reference.startswith("/")
+            or any(t in reference for t in ("..", "\\", ":"))):
         raise ValueError("icon must be an existing relative logical image reference")
     logical = reference if reference.endswith(".png") else reference + ".png"
-    if state.raw(logical) is None:
+    if state.raw(logical) is None and not (atlases and _atlas_member(state, logical.removesuffix(".png"))):
         raise ValueError(f"missing icon resource: {logical}")
 
 
-def item_reference(state, identity):
+def item_reference(state, identity, *, require_thumbnail=False):
     row = one(state, ITEM, str(identity))
-    if s.present(s.cell(row, 4)):
-        from wf_weapon_awaken import decode_atlas
-        for prefix in ("item", "item_icon", "item_sec", "scene/general"):
-            logical = prefix + "/sprite_sheet"
-            raw = state.raw(logical + ".atlas.amf3.deflate")
-            if raw is not None and state.raw(logical + ".png") is not None:
-                if row[4] in {str(e["n"]) for e in decode_atlas(raw)}:
-                    return
-        raise ValueError(f"C8004: item {identity} c4 {row[4]} missing from loaded item/item_icon/item_sec/scene/general atlases")
+    icon = s.cell(row, 4)
+    if not s.present(icon):
+        if require_thumbnail:
+            raise ValueError(f"C4208: item {identity} has no c4 thumbnail")
+        return
+    atlas = _atlas_member(state, icon)
+    if atlas is None:
+        raise ValueError(f"C8004: item {identity} c4 {icon} missing from loaded item/item_icon/item_sec/scene/general atlases")
+    return atlas
+
+
+def _atlas_member(state, icon):
+    from wf_weapon_awaken import decode_atlas
+
+    for prefix in ("item", "item_icon", "item_sec", "scene/general"):
+        logical = prefix + "/sprite_sheet"
+        raw = state.raw(logical + ".atlas.amf3.deflate")
+        if raw is not None and state.raw(logical + ".png") is not None:
+            if any(str(entry["n"]) == icon for entry in decode_atlas(raw)):
+                return logical
+    return None
 
 
 def validate_text(value, field):

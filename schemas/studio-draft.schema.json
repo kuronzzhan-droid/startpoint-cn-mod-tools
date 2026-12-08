@@ -822,7 +822,8 @@
       "type": "object", "additionalProperties": false, "required": ["operation"],
       "properties": {
         "operation": {"const": "create_stage"},
-        "questId": {"$ref": "#/$defs/stageQuestId"}
+        "questId": {"$ref": "#/$defs/stageQuestId"},
+        "rewardId": {"type": "string", "pattern": "^[1-9][0-9]{0,9}$"}
       }
     },
     "stageOperationRequest": {

@@ -164,6 +164,10 @@ def product(row, event):
             "availableUntil": None if end is None else row[27], "stock": number(row[29])}
 
 
+def advent_shop_mapping(event):
+    return {"eventType": 0, "eventId": number(event)}
+
+
 def changed_projection(before, original, candidate, *, target, drift, creating=False):
     """Update edited fields; keep and disclose pre-existing client/server drift."""
     if before is None or creating:

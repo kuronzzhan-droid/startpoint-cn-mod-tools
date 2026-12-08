@@ -16,19 +16,27 @@ STAGE_COMPILERS = {
 }
 
 
-def replay_stage(base, quest, requests, *, server_dir, reserved):
+def replay_stage(base, quest, requests, *, server_dir, reserved, segments=None):
     from .drafts import validate
     from wf.boss.stage_draft import StageState, allocate_stage
 
     state = StageState(base, server_dir=server_dir)
+    state.reserved_products = frozenset(reserved.get("products", ()))
     if not requests or requests[0]["operation"] != "create_stage":
         raise ValueError("create_stage must be the first operation in a stage draft")
     create, *operations = requests
     validate(create, "stageCreateRequest")
     if quest != "new" and "stage:" + create.get("questId", "") != quest:
         raise ValueError("stage draft identity mismatch")
-    ids = allocate_stage(state, create.get("questId"), reserved)
+    creating = quest == "new"
+    if creating and "rewardId" in create:
+        raise ValueError("rewardId is assigned by the stage allocator")
+    ids, state.next_segments = allocate_stage(state, create.get("questId"), reserved,
+                                              reward=create.get("rewardId"), segments=segments,
+                                              creating=creating)
     create["questId"] = ids["quest"]
+    if creating:
+        create["rewardId"] = ids["reward"]
 
     checks = []
     for request in operations:
@@ -49,9 +57,32 @@ def apply_stage_operation(state, ids, request, checks):
         if exc.name != name:
             raise
         raise ValueError(f"{request['operation']} compiler is pending integration") from exc
-    inputs = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks))
     spec = deepcopy(request["spec"])
     operation = request["operation"]
+    occupied = None
+    if operation == "stage_shop" and (reader := getattr(state.base, "tables", None)) is not None:
+        from functools import lru_cache
+
+        read = lru_cache(maxsize=None)(reader.read)
+
+        def occupied(logical, key):
+            master = read(logical)
+            return master is not None and bool(master.occupied(key))
+
+    inputs = StageInputs(state.raw, state.readonly_table, state.server, tuple(checks), occupied,
+                         getattr(state, "reserved_products", frozenset()))
+    if operation in ("stage_practice", "stage_encounter", "stage_shop"):
+        from wf.boss.stage_activity import RULE, latest_activity
+
+        activity = latest_activity(checks)
+        if activity is not None and operation == "stage_practice":
+            from wf.rules.catalog import result
+
+            failure = result(RULE, "问题", "当前 quest ID 已用于 Advent 单人活动", blocking=True,
+                             logical=activity["logical"], path=activity["questPath"])
+            raise BossRulesRejected("stage domain rules rejected the candidate", [*checks, failure], ids)
+    else:
+        activity = None
     if operation == "stage_objects":
         from wf.boss.stage_encounter import latest_encounter, latest_phase_positions, linked_references
 
@@ -80,6 +111,11 @@ def apply_stage_operation(state, ids, request, checks):
     checks.extend(delta.checks)
     if any(check["blocking"] for check in delta.checks):
         raise BossRulesRejected("stage domain rules rejected the candidate", checks, ids)
+    if activity is not None:
+        apply_stage_operation(state, ids, {
+            "operation": "stage_activity", "expectedRevision": request["expectedRevision"],
+            "spec": {key: activity[key] for key in ("eventId", "sourceTier")},
+        }, checks)
 
 
 def apply_operation(state, quest, request, *, reserved):
