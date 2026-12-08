@@ -1,3 +1,5 @@
+import { decodeBossTarget, encodeBossTarget, enemyTargetKey } from "./devrunTargets";
+import { useDevRunValidation } from "../devrun/ValidateCard";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ComponentChildren } from "preact";
 import { DraftChange, onDraftChange } from "../../api";
@@ -17,12 +19,17 @@ import { BossEncounter, BossRewards, HiddenQuests, Src } from "./BossRead";
 import { BossBehavior } from "./BossBehavior";
 import { revisionKey } from "./bossOps";
 import { BossShopWeapons } from "./BossShopWeapons";
+import { BossStageOverview } from "./BossStageOverview";
+import { StageDetail } from "./StageDetail";
 import { BossTerrain } from "./BossTerrain";
 import {
   fiveTier, MODE_LABEL, QUEST_ELEMENTS, questElement, shortName, useBossDrafts, useBossList,
 } from "./bossModel";
+import { bossQuestOption, ValidationIssue } from "../../devrunApi";
+import { DevRunDock, useIsNarrowDock } from "../devrun/DevRunDock";
 
 const TABS = [
+  { id: "overview", label: "总览" },
   { id: "encounter", label: "遭遇" },
   { id: "terrain", label: "地形" },
   { id: "rewards", label: "奖励" },
@@ -37,7 +44,13 @@ const TAB_ALIAS: Record<string, string> = { moves: "behavior" };
 
 const IDLE: PreviewState = { state: "idle", checks: null, ok: false };
 
-export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; sub?: string }) {
+export function BossDetail(props: { quest: string; tab?: string; sub?: string }) {
+  return props.quest.startsWith("stage:") ?
+    <StageDetail {...props} renderChange={(change, actions) => <BossChangeItem change={change} {...actions} />} />
+    : <LegacyBossDetail {...props} />;
+}
+
+function LegacyBossDetail({ quest, tab, sub }: { quest: string; tab?: string; sub?: string }) {
   const [read, setRead] = useState<BossRead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { list } = useBossList();
@@ -46,9 +59,11 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const [templates, setTemplates] = useState<BossTemplates | null>(null);
   const [options, setOptions] = useState<BossOptions | null>(null);
   const drawer = tab === "changes";
-  const [lastTab, setLastTab] = useState("encounter");
+  const [lastTab, setLastTab] = useState("overview");
   const wanted = tab && TAB_ALIAS[tab] ? TAB_ALIAS[tab] : tab;
-  const active = drawer ? lastTab : TABS.some((t) => t.id === wanted) ? wanted! : "encounter";
+  const active = drawer ? lastTab : TABS.some((t) => t.id === wanted) ? wanted! : "overview";
+  const narrowDock = useIsNarrowDock();
+  const [devrunOpen, setDevrunOpen] = useState(false);
   // Edit tabs stay mounted once opened so an unwritten edit survives a look at another tab.
   const [visited, setVisited] = useState<Set<string>>(new Set());
   useEffect(() => { if (!drawer) setLastTab(active); setVisited((v) => (v.has(active) ? v : new Set([...v, active]))); }, [active, drawer]);
@@ -76,12 +91,18 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const subject = useMemo(() => bossSubject(questId), [questId]);
   const draft = useDraftOf(subject);
   const built = useDeliveries(questId, bossDeliveries);
-  const link = (t?: string): Route => ({ work: "content", shop: "boss", quest, tab: t });
+  const link = (t?: string, target?: string): Route => ({ work: "content", shop: "boss", quest, tab: t, sub: target });
+
+  const rev = revisionKey(read?.changeset ?? null);
+  const validation = useDevRunValidation("boss", questId, bossKey(questId), rev, {
+    revision: read?.changeset?.revision,
+  });
 
   if (error) return <section class="page"><BackLink /><Notice kind="error">读取副本失败：{error}</Notice></section>;
   if (!read) return <section class="page"><BackLink /><Loading label={`正在读取副本 ${quest}……`} /></section>;
 
   const doc = read.boss;
+  const target = drawer ? undefined : decodeBossTarget(sub);
   const q = doc.quest;
   const element = questElement(q.fields.recommended_element);
   const item = list?.items.find((i) => i.selector === q.selector);
@@ -96,13 +117,39 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
   const editing = EDIT_TABS.has(active);
   const preview = previews[active] ?? IDLE;
   const checks = editing ? preview.checks : read.checks.length ? read.checks : null;
-  const rev = revisionKey(read.changeset);
   const written = () => load();
   const host = (id: string, body: () => ComponentChildren) => (visited.has(id) || active === id
     ? <div class="boss-tab-host" hidden={active !== id}>{body()}</div> : null);
+  const initialQuest = bossQuestOption({ id: q.id, name: shortName(q.name), kind: q.kind, selector: q.selector });
+  const siblingQuests = (list?.items ?? [])
+    .filter((i) => i.kind === q.kind && i.group === q.group && !i.bothBoss)
+    .map((i) => bossQuestOption({ id: i.id, name: shortName(i.name), kind: i.kind, selector: i.selector }));
+  const locateIssue = (issue: ValidationIssue): boolean => {
+    const tbl = (issue.table || "").replace(/^.*\//, "").replace(/\.orderedmap$/, "");
+    const row = (issue.row_key || "").replace(/\[\d+\]$/, "");
+    const enemy = doc.enemies.find((e) => e.table?.endsWith("/" + tbl + ".orderedmap")
+      && e.path?.join("/") === row);
+    if (!enemy) return false;
+    location.hash = href(link("encounter", encodeBossTarget({
+      kind: "enemy", wave: enemy.wave, key: enemyTargetKey(enemy),
+    })));
+    if (narrowDock) setDevrunOpen(false);
+    return true;
+  };
+  const checksPanel = (
+    <ChecksPanel
+      title={editing ? "预检" : "草稿检查"}
+      checks={checks}
+      state={editing ? (preview.state === "running" ? "running" : undefined) : undefined}
+      note={editing
+        ? doc.routing.kind === "BothBoss" ? "入口只读，不做预检。" : preview.state === "invalid" ? "输入有问题，先改正：" + (preview.note ?? "") : "未执行：还没有改动。改动后会自动预检。"
+        : changes.length ? "这份草稿没有检查结果。" : "未执行：这一关还没有草稿。到地形、商店与武器、行为或调整参数改动后会自动预检。"}>
+      {!editing && read.checks.length ? <p class="small muted">按当前视图重放草稿得到的结果。</p> : null}
+    </ChecksPanel>
+  );
 
   return (
-    <section class="page detail boss-detail-page">
+    <section class="page detail boss-detail-page has-devrun-dock">
       <BackLink />
       <header class="char-header boss-header">
         <ElementBadge element={element ?? "—"} />
@@ -116,6 +163,11 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
         </div>
         <div class="char-header-side">
           <div class="header-actions">
+            {narrowDock ? (
+              <button type="button" class="header-btn" onClick={() => setDevrunOpen(true)} title="打开校验、数值预演与游戏内试战">
+                试战
+              </button>
+            ) : null}
             <a class={"header-btn" + (status?.state === "dirty" ? " dirty" : status?.changes ? " saved" : "")}
               href={href(link("changes"))} title={status?.label ?? "无草稿改动"}>
               本次修改 <span class="count">{status?.changes ?? 0}</span>{status?.state === "dirty" ? <span class="dot" title="未保存" /> : null}
@@ -143,34 +195,59 @@ export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; s
         ))}
       </nav>
       {mode === "five" ? <a class="header-btn" href={href({ work: "content", shop: "boss", quest: "five-structure" })}>结构 · 五重轮次与词缀</a> : null}
-      <div class="boss-layout">
+      <div class={"boss-layout" + (narrowDock ? "" : " with-devrun-dock")}>
         <SiblingNav doc={doc} list={list} drafts={drafts} tab={active} />
         <div class="boss-main">
-          {doc.routing.kind === "BothBoss" && !editing ? (
+          {doc.routing.kind === "BothBoss" && !editing && active !== "overview" ? (
             <Notice kind="warn">这是五重决战的<strong>入口</strong>（BothBoss 路由），只读：它按两轮选择把玩家送进隐藏关，自己不是战斗内容，也不能作新建共同决战的模板。</Notice>
           ) : null}
-          {doc.routing.kind === "BothBoss" && active === "encounter" ? <HiddenQuests doc={doc} /> : null}
-          {active === "encounter" ? <BossEncounter doc={doc} /> : active === "rewards" ? <BossRewards doc={doc} /> : null}
-          {host("terrain", () => <BossTerrain doc={doc} questId={read.questId} rev={rev} list={list} options={options}
+          {active === "overview" ? (
+            <BossStageOverview doc={doc} questId={read.questId} rev={rev}
+              onJump={(t, destination) => { location.hash = href(link(t, encodeBossTarget(destination))); }} />
+          ) : null}
+          {doc.routing.kind === "BothBoss" && (active === "encounter" || active === "overview") ? <HiddenQuests doc={doc} /> : null}
+          {active === "encounter" ? <BossEncounter doc={doc} target={target} /> : active === "rewards" ? <BossRewards doc={doc} /> : null}
+          {host("terrain", () => <BossTerrain target={active === "terrain" ? target : undefined} doc={doc} questId={read.questId} rev={rev} list={list} options={options}
             onPreview={previewFor("terrain")} onWritten={written} />)}
           {host("shop", () => <BossShopWeapons doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("shop")} onWritten={written} />)}
-          {host("behavior", () => <BossBehavior doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("behavior")} onWritten={written} />)}
+          {host("behavior", () => <BossBehavior target={active === "behavior" ? target : undefined} doc={doc} questId={read.questId} rev={rev} onPreview={previewFor("behavior")} onWritten={written} />)}
           {/* Kept mounted so unwritten edits survive a look at 遭遇 / 奖励. */}
           <div class="boss-params-host" hidden={active !== "params"}>
             <BossParams doc={doc} questId={read.questId} list={list} drafts={drafts} onPreview={previewFor("params")}
               onWritten={(w) => { if (w === read.questId) load(); }} />
           </div>
         </div>
-        <ChecksPanel
-          title={editing ? "预检" : "草稿检查"}
-          checks={checks}
-          state={editing ? (preview.state === "running" ? "running" : undefined) : undefined}
-          note={editing
-            ? doc.routing.kind === "BothBoss" ? "入口只读，不做预检。" : preview.state === "invalid" ? "输入有问题，先改正：" + (preview.note ?? "") : "未执行：还没有改动。改动后会自动预检。"
-            : changes.length ? "这份草稿没有检查结果。" : "未执行：这一关还没有草稿。到地形、商店与武器、行为或调整参数改动后会自动预检。"}>
-          {!editing && read.checks.length ? <p class="small muted">按当前视图重放草稿得到的结果。</p> : null}
-        </ChecksPanel>
+        {!narrowDock ? (
+          <div class="boss-right-rail">
+            <DevRunDock
+              kind="boss"
+              subjectId={read.questId}
+              validation={validation}
+              draftRevision={rev}
+              element={element}
+              initialQuest={initialQuest}
+              siblingQuests={siblingQuests}
+              onLocateIssue={locateIssue}
+            />
+            {checksPanel}
+          </div>
+        ) : checksPanel}
       </div>
+      {narrowDock && devrunOpen ? (
+        <Drawer title="试战" onClose={() => setDevrunOpen(false)}>
+          <DevRunDock
+            kind="boss"
+            subjectId={read.questId}
+            validation={validation}
+            draftRevision={rev}
+            element={element}
+            initialQuest={initialQuest}
+            siblingQuests={siblingQuests}
+            inDrawer
+            onLocateIssue={locateIssue}
+          />
+        </Drawer>
+      ) : null}
       {drawer ? (
         <Drawer title={<>本次修改 <span class="small muted">{status?.label}</span></>} onClose={closeDrawer}>
           <ChangesPanel characterId={questId} subject={subject} openDelivery={sub ?? null}
@@ -245,6 +322,14 @@ function paramText(p: BossParameters): string[] {
 export function describeRequest(request: AnyBossRequest): string {
   const x = request as any;
   switch (request.operation) {
+    case "create_stage": return "新建空白副本";
+    case "stage_encounter": return "编辑遭遇与波次";
+    case "stage_objects": return "编辑地形站位与机关";
+    case "stage_phases": return "编辑 Boss 阶段";
+    case "stage_rewards": return "编辑结算奖励";
+    case "stage_shop": return "编辑活动商品";
+    case "stage_practice": return "挂载练习入口";
+    case "stage_activity": return "挂载 Advent 活动入口";
     case "terrain_replace": return `换地形 → ${x.terrain}`;
     case "terrain_position": return `${x.action === "add" ? "新增" : x.action === "delete" ? "删除" : "移动"}站位 ${x.name}（第 ${Number(x.layer) + 1} 波${x.x !== undefined ? `，左上角 ${x.x}, ${x.y}` : ""}）`;
     case "terrain_add_layer": return `追加一波 ← ${x.sourceQuest} 层 ${x.sourceLayer}${x.transitionSourceQuest ? `（出口来自 ${x.transitionSourceQuest}）` : ""}`;

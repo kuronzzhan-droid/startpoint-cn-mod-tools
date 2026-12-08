@@ -25,7 +25,7 @@ def sync_reservations(draft, removed=()):
     draft["reservations"] = {kind: sorted(values) for kind, values in registered.items() if values}
 
 
-def _effective(source, store, draft, server_dir=None, **pf_options):
+def _effective(source, store, draft, server_dir=None, *, server_text=None, server_rank=None, **pf_options):
     from .character_clone import clone_change, clone_members, overlay_source
     members = {}
     if clone_change(draft):
@@ -34,7 +34,8 @@ def _effective(source, store, draft, server_dir=None, **pf_options):
         from .ability import compile_ability_operations
         from .clone_edit import edit_source
         edited = compile_ability_operations(edit_source(source, store, draft),
-                                            store, draft, server_dir=server_dir)
+                                            store, draft, server_dir=server_dir,
+                                            server_text=server_text, server_rank=server_rank)
         members.update({("common", k): v for k, v in edited["client"].items()})
     effective = overlay_source(source, members) if members else source
     if any(c["kind"] == "pf_action_clone" for c in (draft or {}).get("changes", [])):

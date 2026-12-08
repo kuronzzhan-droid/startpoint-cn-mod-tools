@@ -34,7 +34,7 @@ class SkillTemplateEditor:
 
     def _apply(self, cid, request, *, preview):
         try:
-            with self.store._lock:
+            with (self.store._lock if preview else self.store.transaction()):
                 request = copy.deepcopy(request)
                 validate(request, "skillTemplateRequest")
                 draft = self.store.load(cid)
@@ -45,6 +45,17 @@ class SkillTemplateEditor:
                 effective = current_source(self.source, self.store, draft, server_dir=self.server_dir)
                 compiled = prepare(effective, self.source, self.store, cid, request,
                                    previous=template_change(draft), server_dir=self.server_dir)
+                if draft:
+                    from .ability import AFTER_TEMPLATE, _requests, compile_ability_operations
+                    if _requests(draft, AFTER_TEMPLATE):
+                        from .character_clone import overlay_source
+                        from .clone_edit import edit_source
+                        from .skill_template_text import template_edit_state
+                        before = compile_ability_operations(edit_source(self.source, self.store, draft),
+                                                            self.store, draft, server_dir=self.server_dir)
+                        inputs = dict(server_dir=self.server_dir, server_text=None, server_rank=None)
+                        template_edit_state(overlay_source(effective, compiled["members"]), draft, inputs,
+                                            before["servers"])
                 if draft and draft["code"] != compiled["code"]:
                     raise DraftError("技能模板角色代码名与草稿不一致")
                 checks = compiled["checks"]

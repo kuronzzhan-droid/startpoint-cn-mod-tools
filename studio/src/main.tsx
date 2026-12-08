@@ -15,6 +15,7 @@ const CharacterList = lazyView(() => import("./views/CharacterList"), "Character
 const CharacterDetailView = lazyView(() => import("./views/CharacterDetail"), "CharacterDetailView");
 const BossWorkshop = lazyView(() => import("./views/boss/BossWorkshop"), "BossWorkshop");
 const WeaponWorkshop = lazyView(() => import("./views/weapons/WeaponWorkshop"), "WeaponWorkshop");
+const CharacterCreate = lazyView(() => import("./views/CharacterCreate"), "CharacterCreate");
 const CharacterCloneWizard = lazyView(() => import("./views/CharacterClone"), "CharacterCloneWizard");
 const BalanceImport = lazyView(() => import("./views/BalanceImport"), "BalanceImport");
 const ToolsPanel = lazyView(() => import("./views/IdTools"), "ToolsPanel");
@@ -26,7 +27,7 @@ const OpeningConsole = lazyView(() => import("./views/OpeningConsole"), "Opening
 const Corridor = lazyView(() => import("./views/corridor/Corridor"), "Corridor");
 
 type Freshness = { loaded: string; latest: string | null; stale: boolean; error?: string };
-type Doctor = { items: { id: string; status: "ok" | "warn" | "fail"; current: string; fix: string }[] };
+type Doctor = { items: { id: string; status: "ok" | "info" | "warn" | "fail"; current: string; fix: string }[] };
 
 function App() {
   const route = useRoute();
@@ -36,7 +37,7 @@ function App() {
   const [toolsOpen, setToolsOpen] = useState(false);
   const [freshness, setFreshness] = useState<Freshness | null>(null);
   const [doctor, setDoctor] = useState<Doctor | null>(null);
-  const doctorIssues = doctor?.items.filter((item) => item.status !== "ok") ?? [];
+  const doctorIssues = doctor?.items.filter((item) => item.status !== "ok" && item.status !== "info") ?? [];
 
   useEffect(() => {
     api.meta().then(setMeta, (e: Error) => setMetaError(e.message));
@@ -132,7 +133,7 @@ function App() {
       <div class="layout">
         <main class="main">
           {route.work === "corridor" ? (
-            <Corridor key={route.page ?? "overview"} page={route.page ?? "overview"} id={route.id} />
+            <Corridor page={route.page ?? "overview"} id={route.id} />
           ) : route.work === "opening" ? (
             <OpeningConsole />
           ) : route.work === "patches" ? (
@@ -145,6 +146,8 @@ function App() {
             route.id ? <ScratchDetail key={route.id} id={route.id} tab={route.tab} sub={route.sub} /> : <ScratchList />
           ) : route.shop === "characters" && route.balance ? (
             <BalanceImport />
+          ) : route.shop === "characters" && route.create ? (
+            <CharacterCreate id={route.id} initialStep={route.tab} />
           ) : route.shop === "characters" && route.clone ? (
             <CharacterCloneWizard key={route.source ?? ""} source={route.source} />
           ) : route.id ? (

@@ -1,17 +1,64 @@
 import { useEffect, useState } from "preact/hooks";
-import { corridor, ELEMENTS, EncounterPage, Json } from "../../corridorApi";
+import { corridor, ELEMENTS, EncounterPage, EncounterTheme, Json } from "../../corridorApi";
 import { Notice } from "../common";
 import { Num, Tag, useCorridor } from "./widgets";
 
 const EL = Object.fromEntries(ELEMENTS);
+const ROLES: Record<string, string> = {
+  battle: "战斗", elite: "精英", mini_boss: "小首领", act_boss: "幕首领", final_boss: "最终首领",
+};
 
-export function EncountersPage() {
+function evidence(verified: boolean | null) {
+  return verified === null ? "待核实" : verified ? "已核实" : "缺失或不匹配";
+}
+
+function ThemePool({ theme }: { theme: EncounterTheme }) {
+  const [open, setOpen] = useState(false);
+  const availability = (eligible: boolean) => !eligible ? "未准入" : theme.resources_verified ? "已核实" : "候选";
+  return (
+    <details class="cor-card" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{theme.name ?? theme.theme_id} · {theme.theme_id} · 幕 {theme.act_slots.join("、") || "—"} ·
+        单人 {availability(theme.solo)} · 联机 {theme.coop ? "已核实" : theme.coop_declared ? "待核实" : "未准入"} ·
+        无尽 {availability(theme.endless)}</summary>
+      {open && <>
+        <div>{theme.name_key} · 地图资源 {evidence(theme.map_assets_verified)}</div>
+        {theme.coop_reason && <div class="small">{theme.coop_reason}</div>}
+        <div class="small">{[...theme.map_bg, theme.landmark_atlas, theme.landmark_prefix].filter(Boolean).join(" · ")}</div>
+        {Object.entries(theme.hosts).map(([role, hosts]) => (
+          <div key={role} class="table-wrap">
+            <h4>{ROLES[role]}（{hosts.length}）</h4>
+            <table class="cor-table small">
+              <thead><tr><th>敌人</th><th>属性</th><th>Host</th><th>来源关卡</th><th>资源</th><th>联机证书</th></tr></thead>
+              <tbody>{hosts.map((host) => (
+                <tr key={host.pointer}>
+                  <td>{host.name ?? "—"}</td>
+                  <td>{host.element === 0 ? "无属性" : EL[host.element] ?? "—"}</td>
+                  <td>{host.quest_id}{host.binding_resolved ? "" : "（绑定缺失）"}</td>
+                  <td>{host.source_quest_id} {host.source_ref}</td>
+                  <td title={host.native_manifest_hash ?? undefined}>
+                    {host.native_background} {evidence(host.resources_verified)}
+                  </td>
+                  <td>{evidence(host.coop_certified)}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ))}
+      </>}
+    </details>
+  );
+}
+
+export function EncountersPage({ id }: { id?: string }) {
   const { run, tick, setError } = useCorridor();
   const [data, setData] = useState<EncounterPage | null>(null);
   const [bossRounds, setBossRounds] = useState("");
   useEffect(() => {
     corridor.encounters().then((d) => { setData(d); setBossRounds((d.boss_rounds ?? []).join(",")); }, (e: Error) => setError(e.message));
   }, [tick]);
+  useEffect(() => {
+    if (data && id) document.getElementById("cor-encounter-" + id)?.scrollIntoView({ block: "nearest" });
+  }, [data, id]);
   if (!data) return <div class="loading">读取遭遇…</div>;
   const byQuest = Object.fromEntries(data.host.map((e) => [e.quest_id, e]));
   const label = (q: string | null) => (q ? `${byQuest[q]?.label ?? ""}（${q.slice(-3)}）` : "—");
@@ -24,12 +71,21 @@ export function EncountersPage() {
   const be = (data.boss_elements ?? {}) as Record<string, Json>;
   return (
     <div class="cor">
+      <section>
+        <h3>主题与敌池</h3>
+        {data.theme_matrix ? <>
+          {data.theme_matrix.issues.length > 0 && <Notice kind="error">
+            {data.theme_matrix.issues.map((issue) => <div key={`${issue.code}:${issue.pointer}`}>{issue.code} · {issue.pointer}</div>)}
+          </Notice>}
+          {data.theme_matrix.themes.map((theme) => <ThemePool key={theme.theme_id} theme={theme} />)}
+        </> : <Notice>待导入已锁定的 SR-005 主题与敌池数据。</Notice>}
+      </section>
       <Notice>每幕首领 = 本幕排名段里威胁最高的遭遇；第 1 幕跳过对开局属性伤害倍率 ≤ 阈值的遭遇（v3f）。
         排除轮次是全局的；幕级白名单需要服务端能力（候选）。改排名段或排除后，下面的首领矩阵会实时重算。</Notice>
       {data.problems.length ? <Notice kind="error">{data.problems.map((p, i) => <div key={i}>{p.message}</div>)}</Notice> : null}
       <div class="cor-grid">
         {data.acts.map((a, i) => (
-          <div key={a.act} class="cor-card">
+          <div id={`cor-encounter-act-${a.act}`} key={a.act} class="cor-card">
             <h3>第 {a.act} 幕 <Tag kind={a.size >= 4 ? "ok" : "bad"}>{a.size} 个遭遇</Tag></h3>
             <div class="cor-toolbar small">
               排名段 <Num value={a.ranks[0]} min={1} max={28} onChange={(v) => run([{ op: "rules.set", path: `/map/acts/${i}/encounter_ranks`, value: [Math.round(v), a.ranks[1]] }], `第${a.act}幕排名段`)} />
@@ -77,7 +133,7 @@ export function EncountersPage() {
               const dmg = Object.entries(e.element_damage).filter(([, r]) => r !== 1);
               const bossOf = data.acts.filter((a) => a.boss === e.quest_id).map((a) => a.act);
               return (
-                <tr key={e.quest_id} class={e.excluded ? "dim" : ""}>
+                <tr id={`cor-encounter-${e.quest_id}`} key={e.quest_id} class={e.excluded ? "dim" : ""}>
                   <td>{e.rank ?? "—"}</td><td>{e.round}</td><td class="mono small">{e.quest_id}</td>
                   <td title={e.mechanic_text}>{e.label}{bossOf.length ? <Tag kind="info">第{bossOf.join("/")}幕首领</Tag> : null}</td>
                   <td>{e.kind_hint}</td><td>{Math.round(e.threat * 100) / 100}</td>

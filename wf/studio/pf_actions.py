@@ -4,17 +4,18 @@ from __future__ import annotations
 import copy
 
 from .drafts import DraftError, new_change_id, now, sha256, status, validate
-from .pf_catalog import PfCatalog, PF_TABLE
+from .pf_catalog import open_pf_catalog, PF_TABLE
 from .pf_compile import prepare, table_bytes, vacant
 
 
 def listing(source, query="", **options):
-    return PfCatalog(source, **options).list(query or "")
+    with open_pf_catalog(source, **options) as catalog:
+        return catalog.list(query or "")
 
 
 def detail(source, key, **options):
-    catalog = PfCatalog(source, **options)
-    return catalog.detail(key) if key in catalog.keys else None
+    with open_pf_catalog(source, **options) as catalog:
+        return catalog.detail(key) if key in catalog.keys else None
 
 
 def draft_keys(store, cid):
@@ -54,7 +55,7 @@ def clone(ops, cid, request, *, preview=False, **options):
             result = prepare(effective, spec, **options)
             vacant(ops.source, ops.store, result["catalog"], spec["key"])
             members = {**result["members"], ("common", PF_TABLE): table_bytes(
-                ops.source, [(spec["key"], result["paths"])])}
+                result["catalog"].cdn_raw, [(spec["key"], result["paths"])])}
             response = {k: v for k, v in result.items() if k not in {"catalog", "members", "inputs", "paths"}}
             response.update(ok=True, preview=bool(preview), characterId=cid, buildable=True, runtime="未执行",
                             tables=[{"logical": PF_TABLE, "addedKeys": [spec["key"]]}],

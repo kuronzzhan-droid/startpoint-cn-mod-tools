@@ -23,6 +23,9 @@ def glossary_attribution(entry):
 
 
 def _field_value(source, field, official=False):
+    if field["surface"] == "character_text":
+        rows = source.table("text", official).get(field["key"], [])
+        return rows[0][int(field["column"])] if rows else None
     if field["surface"] == "action_skill":
         rows = source.table("skill", official).get(field["key"], {}).get(str(field["tier"]), [])
         return rows[0][int(field["field"][1:])] if rows else None
@@ -50,6 +53,8 @@ def _official_owner(source, cid, field, custom_cache):
     if not rows:
         return False
     character = rows[0]
+    if field["surface"] == "character_text":
+        return cid == field["key"]
     if field["surface"] == "action_skill":
         return len(character) > 8 and character[8] == field["key"]
     if field["surface"] == "custom_ability_string":

@@ -9,6 +9,7 @@ from pathlib import Path
 import threading
 
 import wf_quest_lib as codec
+import wf_mod_tool
 from wf.text.edit import _encode
 from wf.deliver.json_merge import _json_spans
 
@@ -68,6 +69,15 @@ def parse_readonly_node(raw):
     return parsed
 
 
+def parse_native_node(raw, logical):
+    """The legacy codec does not recognize zero-key maps inside native tables."""
+    try:
+        return parse_readonly_node(raw)
+    except ValueError:
+        node = wf_mod_tool.read_orderedmap_raw_rows_from_bytes(raw, logical)
+        return freeze_tree({key: parse_native_node(child, logical) for key, child in zip(node.keys, node.rows)})
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest() if raw is not None else None
 
@@ -109,6 +119,12 @@ def merge_keys(raw, updates):
                for k, (a, b) in spans.items() if k not in updates)
     assert all(document[k] == v for k, v in updates.items())
     return after
+
+
+class BossInputDrift(ValueError):
+    def __init__(self, logical):
+        self.logical = logical
+        super().__init__(f"boss draft input SHA-256 drift: {logical}; rebuild the draft against this view")
 
 
 class BossEditState:
@@ -251,14 +267,18 @@ class BossEditState:
         # saved locks effective when opening them, without polluting new input
         # snapshots or requiring the scanner to repeat the old reads.
         expected_client = expected.get("client", {})
-        if (actual["server"] != expected.get("server")
-                or any(key not in expected_client or expected_client[key] != value
-                       for key, value in actual["client"].items())):
-            raise ValueError("boss draft input SHA-256 drift; rebuild the draft against this view")
-        for logical in expected_client.keys() - actual["client"].keys():
+        expected_server = expected.get("server", {})
+        for key in sorted(expected_server.keys() | actual["server"].keys()):
+            if (key not in expected_server or key not in actual["server"]
+                    or expected_server[key] != actual["server"][key]):
+                raise BossInputDrift(key)
+        for key, value in actual["client"].items():
+            if key not in expected_client or expected_client[key] != value:
+                raise BossInputDrift(key)
+        for logical in sorted(expected_client.keys() - actual["client"].keys()):
             try:
                 raw = self.base.read_raw(logical)[0]
             except (FileNotFoundError, KeyError):
                 raw = None
             if digest(raw) != expected_client[logical]:
-                raise ValueError("boss draft input SHA-256 drift; rebuild the draft against this view")
+                raise BossInputDrift(logical)

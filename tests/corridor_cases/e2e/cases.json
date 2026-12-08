@@ -1,0 +1,48 @@
+[
+  {
+    "id": "relic-supply-event",
+    "commands": [
+      {"op":"sr006.create","kind":"relic","id":"TEST14","template":"C01","texts":{"name":{"zh":"试验徽章","en":"Trial badge"},"desc":{"zh":"强化弹射","en":"Boost power flip"}}},
+      {"op":"sr006.create","kind":"supply","id":"SP28","template":"SP03","texts":{"name":{"zh":"试验补给","en":"Trial supply"},"desc":{"zh":"提高连击","en":"Increase combo"}}},
+      {"op":"event.story.create","role":"event_catalog","template":"e101","title":{"zh":"回廊试验","en":"Corridor trial"},"body":{"zh":"选择一项","en":"Choose an option"},"options":[
+        {"label":{"zh":"领取","en":"Claim"},"result":{"zh":"已领取","en":"Claimed"},"requires":{"min_gold":5},"refs":["TEST14","SP28"],"effects":[{"type":"gain_gold","value":12,"scope":"run","runtime":"server","trigger":"on_choose"}]},
+        {"label":{"zh":"询问","en":"Ask"},"result":{"zh":"答复","en":"Answered"},"effects":[{"type":"gain_gold","value":1,"scope":"run","runtime":"server","trigger":"on_choose"}]},
+        {"label":{"zh":"离开","en":"Leave"},"result":{"zh":"已离开","en":"Left"},"effects":[{"type":"leave","value":true,"scope":"run","runtime":"server","trigger":"on_choose"}]}
+      ]}
+    ],
+    "expected": {"relics_v6": {"/relics/1/relic_id":"TEST14"},"effects_v6":{"/entries/3/id":"SP28"},"event_catalog":{"/events/1/options/0/requires/min_gold":5}},
+    "text": {"key":"rogue.relic.TEST14.name","zh":"试验徽章","en":"Trial badge"},
+    "export": "blocked",
+    "blocker": "CERTIFICATE_READBACK_REQUIRED"
+  },
+  {
+    "id":"pool-shop",
+    "commands":[
+      {"op":"pool.mod_weight","patch":{"tier4_factor":0}},
+      {"op":"shop.set","role":"rules","path":"/shop/refresh_price","value":51}
+    ],
+    "expected":{"mod_weight":{"/tier4_factor":0},"rules":{"/shop/refresh_price":51}},
+    "text":{"key":"rogue.relic.r001.name","zh":"卡池与商店试验","en":"Pool and shop trial"},
+    "export":"ready"
+  },
+  {
+    "id":"theme-encounter",
+    "theme":{"theme_id":"c14","name":"试验主题","enabled":true,"act_slots":[1],"map_bg":["map.png"],"landmark_atlas":"atlas","hosts":{"battle":[{"quest_id":107,"source_quest_id":7,"element":0}]}},
+    "source":{"native_quest_id":107,"element":0,"name":"试验遭遇","source_ref":"fixture:7","native_manifest_hash":"sha256:0000000000000000000000000000000000000000000000000000000000000007"},
+    "expected":{"themes":{"/themes/1/theme_id":"c14","/themes/1/hosts/battle/0/quest_id":107},"sr005":{"/sources/7/native_quest_id":107}},
+    "text":{"key":"rogue.relic.r001.name","zh":"主题与遭遇试验","en":"Theme and encounter trial"},
+    "export":"blocked",
+    "blocker":"CERTIFICATE_READBACK_REQUIRED"
+  },
+  {
+    "id":"curve-endless",
+    "commands":[
+      {"op":"difficulty.set","pointer":"/data/effective_inputs/r9/pressure/ascensions/10/acts/2/hp_mult","value":1.5},
+      {"op":"difficulty.set","pointer":"/data/effective_inputs/r9/laws/regeneration_base_triggers","value":"90071992547409931234568"}
+    ],
+    "expected":{"r9":{"/pressure/ascensions/10/acts/2/hp_mult":1.5,"/laws/regeneration_base_triggers":"90071992547409931234568"}},
+    "text":{"key":"rogue.relic.r001.name","zh":"无尽曲线试验","en":"Endless curve trial"},
+    "export":"blocked",
+    "blocker":"CERTIFICATE_READBACK_REQUIRED"
+  }
+]

@@ -67,7 +67,7 @@ def _replace(state, current, document, request):
     return tree
 
 
-def _position(tree, request):
+def edit_position(tree, request, *, respect_next_id=False):
     name = request["name"]
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
         raise ValueError("CUSTOM_POSITION name must contain only letters, digits, underscore or hyphen")
@@ -81,7 +81,7 @@ def _position(tree, request):
             raise ValueError(f"CUSTOM_POSITION already exists: {name}")
         obj = {"type": "CUSTOM_POSITION", "name": name, "visible": True,
                "x": 0, "y": 0, "width": 16, "height": 16, "rotation": 0, "ellipse": True}
-        obj = fresh_objects(tree, [obj])[0]
+        obj = fresh_objects(tree, [obj], respect_next_id=respect_next_id)[0]
         group["objects"].append(obj)
     else:
         if len(matches) != 1:
@@ -169,7 +169,7 @@ def apply_terrain(state, quest, request):
             if references['blocking'] or references.get('limitations'):
                 raise ValueError('cannot delete position: ' + '; '.join(
                     [*references['issues'], *references.get('limitations', [])]))
-        tree = _position(tree, request)
+        tree = edit_position(tree, request)
     else:
         tree = _append(state, tree, document, request, identity)
     if tree == before_tree and operation != "terrain_add_layer":
