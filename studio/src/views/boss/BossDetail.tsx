@@ -18,6 +18,7 @@ import { BossBehavior } from "./BossBehavior";
 import { revisionKey } from "./bossOps";
 import { BossShopWeapons } from "./BossShopWeapons";
 import { BossStageOverview } from "./BossStageOverview";
+import { StageDetail } from "./StageDetail";
 import { BossTerrain } from "./BossTerrain";
 import {
   fiveTier, MODE_LABEL, QUEST_ELEMENTS, questElement, shortName, useBossDrafts, useBossList,
@@ -41,7 +42,13 @@ const TAB_ALIAS: Record<string, string> = { moves: "behavior" };
 
 const IDLE: PreviewState = { state: "idle", checks: null, ok: false };
 
-export function BossDetail({ quest, tab, sub }: { quest: string; tab?: string; sub?: string }) {
+export function BossDetail(props: { quest: string; tab?: string; sub?: string }) {
+  return props.quest.startsWith("stage:") ?
+    <StageDetail {...props} renderChange={(change, actions) => <BossChangeItem change={change} {...actions} />} />
+    : <LegacyBossDetail {...props} />;
+}
+
+function LegacyBossDetail({ quest, tab, sub }: { quest: string; tab?: string; sub?: string }) {
   const [read, setRead] = useState<BossRead | null>(null);
   const [error, setError] = useState<string | null>(null);
   const { list } = useBossList();
@@ -308,6 +315,14 @@ function paramText(p: BossParameters): string[] {
 export function describeRequest(request: AnyBossRequest): string {
   const x = request as any;
   switch (request.operation) {
+    case "create_stage": return "新建空白副本";
+    case "stage_encounter": return "编辑遭遇与波次";
+    case "stage_objects": return "编辑地形站位与机关";
+    case "stage_phases": return "编辑 Boss 阶段";
+    case "stage_rewards": return "编辑结算奖励";
+    case "stage_shop": return "编辑活动商品";
+    case "stage_practice": return "挂载练习入口";
+    case "stage_activity": return "挂载 Advent 活动入口";
     case "terrain_replace": return `换地形 → ${x.terrain}`;
     case "terrain_position": return `${x.action === "add" ? "新增" : x.action === "delete" ? "删除" : "移动"}站位 ${x.name}（第 ${Number(x.layer) + 1} 波${x.x !== undefined ? `，左上角 ${x.x}, ${x.y}` : ""}）`;
     case "terrain_add_layer": return `追加一波 ← ${x.sourceQuest} 层 ${x.sourceLayer}${x.transitionSourceQuest ? `（出口来自 ${x.transitionSourceQuest}）` : ""}`;

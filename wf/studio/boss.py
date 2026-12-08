@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import threading
+from contextlib import contextmanager
 
 from wf.boss.edit_state import BossEditState, digest
 from wf.boss.parameters import edit_parameters
@@ -142,6 +143,19 @@ def _replay(source, quest, requests, *, server_dir=None, reserved=(), client_pro
     return state, quest, checks, allocation
 
 
+@contextmanager
+def stage_source(source):
+    if getattr(source, "stage_base", None) is not None:
+        yield source
+        return
+    from types import SimpleNamespace
+    from .devrun import load_devrun_config
+    from .devrun_base import open_unity_base
+
+    with open_unity_base(load_devrun_config(), version=source.version) as base:
+        yield SimpleNamespace(stage_base=base, version=source.version)
+
+
 def compile_boss(source, store, draft, *, server_dir=None, client_profile=None, provides=None):
     validate(draft)
     quest = draft["characterId"]
@@ -149,16 +163,18 @@ def compile_boss(source, store, draft, *, server_dir=None, client_profile=None, 
     if quest.startswith("stage:"):
         from .boss_dispatch import replay_stage
         from wf.boss.stage_draft import stage_base
-        base = stage_base(source)
-        _identity(draft, quest, base.version)
-        state, _, checks, _ = replay_stage(base, quest, requests, server_dir=server_dir,
-                                            reserved=store.stage_reservations(quest))
+        with stage_source(source) as bound:
+            base = stage_base(bound)
+            _identity(draft, quest, base.version)
+            state, _, checks, _ = replay_stage(base, quest, requests, server_dir=server_dir,
+                                                reserved=store.stage_reservations(quest))
+            state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
     else:
         _identity(draft, quest, source.version)
         reserved = BossEditor(source, store=store, server_dir=server_dir)._reservations(quest)
         state, _, checks, _ = _replay(source, quest, requests, server_dir=server_dir, reserved=reserved,
                                     client_profile=client_profile, provides=provides)
-    state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
+        state.verify_snapshot(draft["changes"][0]["params"]["inputs"])
     return {"client": state.client, "servers": state.servers,
             "server_before": {key: digest(state.server_original[key]) for key in state.servers},
             "changes": state.changes, "checks": checks, **parameter_report(state)}
@@ -343,8 +359,14 @@ class BossEditor:
                 shop = latest_shop(checks) or (activity["shop"] if activity else None)
                 if section == "shops":
                     return {**response, "section": section, "data": shop}
+                from wf.boss.stage_practice import latest_practice
+                from wf.boss.stage_rewards import GROUPS
+
+                rewards = {name: inputs.table(logical).get(allocation["reward"], {})
+                           for name, (logical, _) in GROUPS.items()} if activity else {}
                 return {**response, "boss": None, "allocation": allocation, "encounter": encounter,
-                        "activity": activity, "shop": shop, "changeset": self.store.load(identity)}
+                        "practice": latest_practice(checks), "activity": activity,
+                        "shop": shop, "rewards": rewards, "changeset": self.store.load(identity)}
             from .boss_dispatch import draft_weapons
             reader = BossReader(StudioSource(state))
             document = reader.show(identity)

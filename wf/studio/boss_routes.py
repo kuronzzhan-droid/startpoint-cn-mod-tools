@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from wf.boss.identity import safe_id
 
-from .boss import BossEditor, BossDraftStore
+from .boss import BossEditor, BossDraftStore, stage_source
 from .boss_catalog import (draft_summary, enrich_listing, options, template_sources, terrain_preview,
                            weapon_icons)
 from .deliver_routes import DeliverRoutes, DELIVERIES
@@ -50,6 +51,14 @@ class BossRoutes:
                                 screenshots=getattr(app, "screenshots", None))
         self.deliveries = BossDeliveries(proxy, server_dir, root=DELIVERIES / "boss",
                                         default_provides=default_provides)
+
+    @contextmanager
+    def _editor(self, quest, operation=None):
+        if quest.startswith("stage:") or operation == "create_stage":
+            with stage_source(self.app.source) as source:
+                yield BossEditor(source, store=self.store, server_dir=self.editor.server_dir)
+        else:
+            yield self.editor
 
     def _read_only(self, build):
         from wf.boss.reader import BossReader
@@ -97,11 +106,13 @@ class BossRoutes:
 
     def show(self, query, quest):
         from .server import json_response
-        return json_response(self.editor.read(quest))
+        with self._editor(quest) as editor:
+            return json_response(editor.read(quest))
 
     def section(self, query, quest, section):
         from .server import json_response
-        return json_response(self.editor.inspect(quest, section))
+        with self._editor(quest) as editor:
+            return json_response(editor.inspect(quest, section))
 
     def timeline_summary(self, query, quest):
         from .server import json_response
@@ -142,13 +153,15 @@ class BossRoutes:
     def edit(self, query, body, quest="new"):
         from .server import json_response
         preview = (query.get("preview") or ["false"])[0] == "true"
-        result = self.editor.preview(quest, body) if preview else self.editor.apply(quest, body)
+        with self._editor(quest, body.get("operation")) as editor:
+            result = editor.preview(quest, body) if preview else editor.apply(quest, body)
         return json_response(result, 200 if result.get("ok", True) else 400)
 
     def save(self, query, body, quest):
         from .drafts import status
         from .server import json_response
-        draft = self.editor.save(quest, body.get("expectedRevision"))
+        with self._editor(quest) as editor:
+            draft = editor.save(quest, body.get("expectedRevision"))
         return json_response({"status": status(draft)})
 
     def revert(self, query, body, quest, change):

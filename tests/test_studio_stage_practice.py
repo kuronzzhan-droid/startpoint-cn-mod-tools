@@ -9,7 +9,7 @@ import pytest
 import wf_quest_lib as codec
 
 from test_boss_model import row
-from test_studio_stage_draft import CREATE, app, files, send
+from test_studio_stage_draft import CREATE, FIRST, SECOND, app, files, send
 from test_studio_stage_encounter import INITIAL, base
 from wf.boss import schema as s
 from wf.boss.edit_state import digest
@@ -24,7 +24,7 @@ from wf_mod_tool import read_orderedmap_raw_rows_from_bytes
 
 PRACTICE = s.QUEST_TABLES["practice"]
 MIRROR = "assets/practice_quest.json"
-IDS = allocation("810001")
+IDS = allocation(FIRST)
 SPEC = {"folderId": "92", "sourceQuestId": "1", "name": "Fixture, practice"}
 OLD_QUEST = row(127, {0: 92, 1: 4, 2: "Old dummy", 3: "quest/thumbnail/dummy",
                      4: "(None)", 5: "2000-01-01 00:00:00", 6: "(None)",
@@ -115,7 +115,7 @@ def test_practice_draft_replays_updates_and_keeps_old_leaves(practice_app):
 
 def test_separate_drafts_in_same_folder_have_unique_keys_and_order(practice_app):
     entries, merged = {}, {}
-    for quest in [IDS["quest"], "810002"]:
+    for quest in [IDS["quest"], SECOND]:
         url = start(practice_app, quest)
         name = "Practice " + quest
         send(practice_app, "POST", url, operation("encounter", INITIAL, 1))
@@ -124,7 +124,7 @@ def test_separate_drafts_in_same_folder_have_unique_keys_and_order(practice_app)
         merged.update(codec.parse_node(candidate["client"][PRACTICE]))
         entries.update(json.loads(candidate["servers"][MIRROR]))
         assert entries[quest]["name"] == name and entries[quest]["folderId"] == 92
-    assert folder_entries(merged, "92") == ["810002", IDS["quest"], "1"]
+    assert folder_entries(merged, "92") == [SECOND, IDS["quest"], "1"]
     assert len({s.parse_rows(text)[0][1] for text in merged.values()}) == 3
     assert set(entries) == set(merged)
 

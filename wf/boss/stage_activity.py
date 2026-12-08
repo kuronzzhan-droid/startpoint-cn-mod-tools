@@ -155,7 +155,7 @@ def compile_stage(inputs, ids, spec):
     return StageDelta(tables=(quest_edit, *continues), servers=(mirror_edit, *continue_servers),
                       checks=(result(RULE, "满足", "活动目录、单人关卡和服务端镜像已核对",
                                      logical=AQ, path=list(path), questPath=list(path), eventId=event,
-                                     eventCode=code, eventListId=list_id, sourceTier=source_tier,
+                                     eventCode=code, eventListId=list_id, sourceTier=source_tier, name=row[2],
                                      questId=quest, category=ADVENT_SINGLE_CATEGORY,
                                      selector=f"advent_event:{event}/{path[-1]}",
                                      window=window, shop=shop, continueCost=cost,

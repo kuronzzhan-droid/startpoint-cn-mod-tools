@@ -117,6 +117,12 @@ def apply_stage_operation(state, ids, request, checks):
             delta = stage_practice.compile_stage(updated, ids, practice["spec"])
             _merge_stage_operation(state, ids, delta, checks)
 
+    if activity is not None:
+        apply_stage_operation(state, ids, {
+            "operation": "stage_activity", "expectedRevision": request["expectedRevision"],
+            "spec": {key: activity[key] for key in ("eventId", "sourceTier")},
+        }, checks)
+
 
 def _merge_stage_operation(state, ids, delta, checks):
     from .boss import BossRulesRejected
@@ -126,11 +132,6 @@ def _merge_stage_operation(state, ids, delta, checks):
     checks.extend(delta.checks)
     if any(check["blocking"] for check in delta.checks):
         raise BossRulesRejected("stage domain rules rejected the candidate", checks, ids)
-    if activity is not None:
-        apply_stage_operation(state, ids, {
-            "operation": "stage_activity", "expectedRevision": request["expectedRevision"],
-            "spec": {key: activity[key] for key in ("eventId", "sourceTier")},
-        }, checks)
 
 
 def apply_operation(state, quest, request, *, reserved):
