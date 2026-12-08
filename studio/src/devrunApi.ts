@@ -362,7 +362,7 @@ export const devrunApi = {
     const query = new URLSearchParams({ kind: "boss", id, category: String(quest.quest_category), questId: String(quest.quest_id) });
     return get<{ last: LastSimulateEntry | null }>("/api/devrun/last-simulate?" + query, signal);
   },
-  validate: (body: { kind: DevRunKind; id: string; allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
+  validate: (body: DevRunSubject & { allTables?: boolean; tables?: string[]; force?: boolean }, signal?: AbortSignal) =>
     postDevRun<ValidationReport>("/api/devrun/validate", body, signal),
   exportDraft: (body: DevRunSubject, signal?: AbortSignal) =>
     postDevRun<DevRunExport>("/api/devrun/export", body, signal),

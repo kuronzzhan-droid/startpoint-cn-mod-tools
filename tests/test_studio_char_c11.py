@@ -47,7 +47,7 @@ else:
         poll_interval=0.05)
     with ZipFile(case.cfg.unity_tree / "Assets/StreamingAssets/wf-fullflow-supplement.zip", "w"):
         pass
-    monkeypatch.setattr(devrun_export, "EXPORT_ROOT", root / "exports")
+    monkeypatch.setattr(devrun_export, "EXPORT_ROOT", root.parent / "c11-out")
     monkeypatch.setattr(devrun_export, "local_output", lambda path: path.resolve())
 
 

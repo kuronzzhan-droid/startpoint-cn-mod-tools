@@ -851,8 +851,10 @@ class DevRunService:
                 "seeds": seed_count,
                 "seedList": clean_seed_list,
                 "baseline": baseline.cache_identity(),
-                "inputs": inputs_fingerprint(cfg, wfcheck, baseline_dir),
+                "inputs": inputs_fingerprint(cfg, wfcheck, baseline.directory or "default"),
             })
+            if cancel.is_set():
+                raise Cancelled()
             hit = self._cache_get(cache_key)
             if hit is not None:
                 self._refresh_report(hit, draft, mat, True)

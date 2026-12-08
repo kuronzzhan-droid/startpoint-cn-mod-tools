@@ -107,7 +107,7 @@ export function SimulateCard({
       window.removeEventListener("pagehide", pageHidden);
       stop();
     };
-  }, [kind, subjectId, draftRevision]);
+  }, [kind, subjectId, draftRevision, candidate.draftHash, baselineQuest?.quest_category, baselineQuest?.quest_id]);
 
   const charById = useMemo(() => new Map(chars.map((c) => [c.id, c])), [chars]);
 
