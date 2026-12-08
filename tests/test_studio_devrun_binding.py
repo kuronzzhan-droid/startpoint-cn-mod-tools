@@ -18,7 +18,7 @@ from wf.studio.devrun_base import open_unity_base
 from wf.studio.devrun_candidate import manifest_hash
 from wf.studio.devrun_routes import DevRunRoutes
 from wf.studio.drafts import DraftError
-from test_studio_devrun import _minimal_app, _write_dummy_draft
+from test_studio_devrun import _minimal_app, _wait_job, _wait_until, _write_dummy_draft, _write_fake_gate
 from test_studio_devrun_export import put
 from test_studio_pf_catalog import table
 
@@ -53,7 +53,7 @@ def candidate(tmp_path, monkeypatch):
         "assert 'validate' in sys.argv\n"
         "assert Path(sys.argv[sys.argv.index('--dev-data-dir')+1]).is_dir()\n"
         "print(json.dumps({'ok': True, 'issues': []}))\n", encoding="utf-8")
-    config = DevRunConfig(wfcheck=wfcheck, player_exe=tmp_path / "fake_player.py",
+    config = DevRunConfig(wfcheck=wfcheck, player_exe=tmp_path / "WFPort-fake.exe",
                          unity_tree=tree, store_dir=store, dev_root=tmp_path / "runtime",
                          dev_data_root=tmp_path / "materialized")
     draft = CompiledDevDraft("boss", "practice:3", "boss-practice-3", 4, {
@@ -156,32 +156,10 @@ def test_legacy_compile_rejects_edit_during_replay(tmp_path, monkeypatch):
         compile_dev_draft(app, "character", "111003")
 
 
-class HeldGate:
-    def __init__(self, slot):
-        self.resume = threading.Event()
-        self.released = threading.Event()
-        self.slot = slot
-
-    def inspect(self):
-        return {"busy": int(not self.resume.is_set()), "slots": 1}
-
-    def try_acquire(self, _label):
-        return self.slot if self.resume.is_set() else None
-
-    def wait_resource_gate(self, _label):
-        pass
-
-    def bind_pid(self, _slot, _pid, _label):
-        pass
-
-    def release(self, _slot):
-        self.released.set()
-
-
 @pytest.mark.parametrize("drift", ["draft", "base", "loose-data"])
 def test_queue_binds_candidate_and_blocks_changed_inputs(candidate, tmp_path, drift):
-    cfg = candidate.config
-    gate = HeldGate(tmp_path / "slot")
+    ws = _write_fake_gate(tmp_path, cap=1, real=1)
+    cfg = replace(candidate.config, unity_gate=ws / "unity_gate.py")
     cfg.player_exe.write_text(
         "import json, sys\nfrom pathlib import Path\n"
         "def arg(name): return Path(sys.argv[sys.argv.index(name)+1])\n"
@@ -189,7 +167,7 @@ def test_queue_binds_candidate_and_blocks_changed_inputs(candidate, tmp_path, dr
         f"raw = (arg('--pl-dev-data-dir') / {NEW_LOGICAL!r}).read_text()\n"
         "Path(spec['result_path']).write_text(json.dumps({'clear': True, 'raw': raw}))\n",
         encoding="utf-8")
-    svc = DevRunService(candidate.app, config_loader=lambda: cfg, gate_factory=lambda _: gate, poll_interval=.05)
+    svc = DevRunService(candidate.app, config_loader=lambda: cfg, poll_interval=.05)
     first = svc.validate("boss", "practice:3")
     req = {"kind": "boss", "id": "practice:3", "revision": 4, "draftHash": first["draftHash"],
            "spec": spec(3)}
@@ -215,9 +193,9 @@ def test_queue_binds_candidate_and_blocks_changed_inputs(candidate, tmp_path, dr
         put(cfg.store_dir, member_name("common", PRACTICE), table({"1": ["changed"]}))
     else:
         (Path(job["devDataDir"]) / NEW_LOGICAL).write_bytes(b"tampered")
-    gate.resume.set()
-    assert gate.released.wait(timeout=10)
-    done = svc.get_job(job["id"])
+    _wait_until(lambda: list((ws / "gate-queue").iterdir()), bool)
+    (ws / "real").write_text("0", encoding="utf-8")
+    done = _wait_job(svc, job, "completed", "failed")
     assert done["draftHash"] == first["draftHash"] and done["revision"] == 4
     if drift == "draft":
         assert done["status"] == "completed" and done["result"]["raw"] == "first terrain"

@@ -12,9 +12,55 @@ from types import SimpleNamespace
 import pytest
 
 from wf.studio import devrun, doctor
-from wf.studio.devrun import DevRunConfig, DevRunService, UnityGateAdapter, materialize_dev_data
+from wf.studio.devrun import DevRunConfig, DevRunService, materialize_dev_data
 from wf.studio.drafts import DraftStore
 from wf.studio.server import StudioApp
+
+
+def _write_fake_gate(tmp_path, *, cap=2, real=0):
+    ws = tmp_path / "ws"
+    (ws / "tools").mkdir(parents=True)
+    (ws / "gate-queue").mkdir()
+    fixtures = Path(__file__).parent / "fixtures" / "devrun-launch"
+    for name in ("unity_gate.py", "pc_test_launch.py"):
+        destination = ws if name == "unity_gate.py" else ws / "tools"
+        (destination / name).write_bytes((fixtures / name).read_bytes())
+    (ws / "resource-gate.sh").touch()
+    (ws / "cap").write_text(str(cap), encoding="utf-8")
+    (ws / "real").write_text(str(real), encoding="utf-8")
+    return ws
+
+
+def _wait_until(get, predicate):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        current = get()
+        if predicate(current):
+            return current
+        time.sleep(0.02)
+    pytest.fail(f"Timed out waiting for state: {current}")
+
+
+def _wait_job(service, job, *states):
+    return _wait_until(lambda: service.get_job(job["id"]), lambda snapshot: snapshot["status"] in states)
+
+
+def _start_fixture_battle(tmp_path, *, cap=2, real=0):
+    app = _minimal_app(tmp_path)
+    ws = _write_fake_gate(tmp_path, cap=cap, real=real)
+    store = tmp_path / "store"
+    (store / "production").mkdir(parents=True)
+    args_log = tmp_path / "player-args.json"
+    player = tmp_path / "WFPort-fake.exe"
+    _write_fake_player(player, args_log, delay=0.05)
+    cfg = DevRunConfig(player_exe=player, unity_gate=ws / "unity_gate.py", store_dir=store,
+                       dev_data_root=tmp_path / "data", dev_root=tmp_path / "runtime")
+    service = DevRunService(app, config_loader=lambda: cfg, poll_interval=0.05)
+    app.devrun.service = service
+    return app, service, ws, player, args_log
+
+
+_BATTLE_SPEC = {"quest_category": 15, "quest_id": 1, "party": {"characters": [{"id": 111003}]}}
 
 
 def _minimal_app(tmp_path, *, compiled_members_fn=None):
@@ -232,7 +278,6 @@ def test_validate_and_simulate_routes_cache_and_c7050(tmp_path, monkeypatch):
     app.devrun.service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     # First validate executes fake_wfcheck; second hits cache.
@@ -284,7 +329,6 @@ def test_per_draft_single_flight_serializes_same_draft(tmp_path):
     service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     results = []
@@ -301,79 +345,117 @@ def test_per_draft_single_flight_serializes_same_draft(tmp_path):
     assert sorted(r["cached"] for r in results) == [False, True]
 
 
-def test_battle_queue_gate_launch_and_exception_handling(tmp_path):
-    app = _minimal_app(tmp_path)
-    slot_dir = tmp_path / "isolated-slots"
-    slot_dir.mkdir()
-    # Occupy both slots with current (alive) PID so the battle job starts in queued state!
-    s0 = slot_dir / "gate-slot-0"
-    s1 = slot_dir / "gate-slot-1"
-    s0.write_text(f"{os.getpid()} blocker-0\n", encoding="utf-8")
-    s1.write_text(f"{os.getpid()} blocker-1\n", encoding="utf-8")
+@pytest.mark.parametrize("cap", [1, 2])
+def test_battle_queue_gate_launch_and_exception_handling(tmp_path, monkeypatch, cap):
+    app, service, ws, fake_player, args_log = _start_fixture_battle(tmp_path, cap=cap, real=cap)
+    for name in ("WF_NO_UNITY_GATE", "WF_GATE_SLOT_HELD", "WF_GATE_TICKET_TS"):
+        monkeypatch.setenv(name, "c33-hold" if name == "WF_GATE_SLOT_HELD" else "1")
+    request = {"kind": "character", "id": "111003", "spec": _BATTLE_SPEC}
 
-    args_log = tmp_path / "player-args.json"
-    fake_player = tmp_path / "fake_player.py"
-    _write_fake_player(fake_player, args_log, exception_mode=False, delay=0.05)
-
-    cfg = DevRunConfig(
-        player_exe=fake_player,
-        dev_data_root=tmp_path / "dev-data",
-        dev_root=tmp_path / "dev-root",
-    )
-    app.devrun.service = DevRunService(
-        app,
-        config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=slot_dir, slots=2, skip_resource_gate=True),
-        poll_interval=0.05,
-    )
-
-    spec = {"quest_category": 15, "quest_id": 1, "party": {"characters": [{"id": 111003}], "unison_characters": [], "equipments": [], "ability_soul_ids": []}}
-    start_resp = app.dispatch("POST", "/api/devrun/battle", {}, {"kind": "character", "id": "111003", "spec": spec})
+    start_resp = app.dispatch("POST", "/api/devrun/battle", {}, request)
     assert start_resp.status == 200
     job = json.loads(start_resp.body)
     assert job["status"] == "queued"
-    assert job["gate"]["busy"] == 2 and job["gate"]["slots"] == 2
+    queued = _wait_until(lambda: service.get_job(job["id"]), lambda snap: snap["gate"]["busy"] == cap)
+    assert queued["status"] == "queued" and queued["gate"]["slots"] == cap
+    assert list((ws / "gate-queue").iterdir())
+    assert not list(ws.glob("gate-slot-*"))
+    assert not (ws / "player-popen.log").exists()
 
-    # Release one slot -> job acquires slot, launches fake Player, finishes, and releases slot!
-    s1.unlink()
-    deadline = time.time() + 10
-    final = None
-    while time.time() < deadline:
-        poll = json.loads(app.dispatch("GET", f"/api/devrun/jobs/{job['id']}", {}).body)
-        if poll["status"] in ("completed", "failed"):
-            final = poll
-            break
-        time.sleep(0.05)
-
-    assert final is not None and final["status"] == "completed"
+    (ws / "real").write_text(str(cap - 1), encoding="utf-8")
+    final = _wait_job(service, job, "completed", "failed")
+    assert final["status"] == "completed", final["error"]
     assert final["result"]["clear"] is True and final["result"]["totalDamage"] == 3450000
-    # Gate slot must be released after exit (only s0 remains).
-    assert not (slot_dir / "gate-slot-1").exists() and s0.exists()
+    assert (ws / "player-popen.log").read_text().splitlines() == ["fake non-activating window options"]
+    assert not list(ws.glob("gate-slot-*"))
 
-    # Check exact Player CLI arguments.
     launched = json.loads(args_log.read_text("utf-8"))
-    assert "--pl-dev-data-dir" in launched
-    assert "--pl-dev-battle" in launched
-    assert "--pl-test-root" in launched
+    assert launched[launched.index("--pl-dev-data-dir") + 1] == job["devDataDir"]
+    assert launched[launched.index("--pl-dev-battle") + 1] == job["specPath"]
+    assert "--pl-test-root" in launched and "--no-audio" in launched
     assert launched[launched.index("-screen-width") + 1] == "1280"
     assert launched[launched.index("-screen-height") + 1] == "720"
-    assert launched[launched.index("--pl-fps") + 1] == "60"
+    assert "--pl-fps" not in launched
 
-    # Exception outcome with OS exit code 0 must be reported as failed with full stack.
     _write_fake_player(fake_player, args_log, exception_mode=True, delay=0.02)
-    exc_job = json.loads(app.dispatch("POST", "/api/devrun/battle", {}, {"kind": "character", "id": "111003", "spec": spec}).body)
-    deadline = time.time() + 10
-    exc_final = None
-    while time.time() < deadline:
-        poll = json.loads(app.dispatch("GET", f"/api/devrun/jobs/{exc_job['id']}", {}).body)
-        if poll["status"] in ("completed", "failed"):
-            exc_final = poll
-            break
-        time.sleep(0.05)
-    assert exc_final is not None and exc_final["status"] == "failed"
+    exc_job = json.loads(app.dispatch("POST", "/api/devrun/battle", {}, request).body)
+    exc_final = _wait_job(service, exc_job, "completed", "failed")
+    assert exc_final["status"] == "failed" and exc_final["exitCode"] == 0
     assert "ClientError(7050)" in exc_final["error"]
     assert "AbilityValues.parseAt5" in exc_final["exception"]
-    s0.unlink()
+    assert not list(ws.glob("gate-slot-*"))
+
+
+@pytest.mark.parametrize("phase", ["queue", "resource", "running"])
+def test_battle_cancellation_releases_slot_and_ticket(tmp_path, phase):
+    if phase == "running" and os.name != "nt":
+        pytest.skip("Player process tree containment is specific to Windows")
+    _, service, ws, player, args_log = _start_fixture_battle(tmp_path, real=int(phase == "queue") * 2)
+    if phase == "resource":
+        (ws / "block-resource").touch()
+    if phase == "running":
+        _write_fake_player(player, args_log, delay=60)
+    job = service.start_battle("character", "111003", spec=_BATTLE_SPEC)
+    if phase == "queue":
+        _wait_until(lambda: list((ws / "gate-queue").iterdir()), bool)
+    elif phase == "resource":
+        _wait_until((ws / "resource-checked").exists, bool)
+        assert list(ws.glob("gate-slot-*"))
+    else:
+        _wait_job(service, job, "running")
+        _wait_until(args_log.exists, bool)
+
+    assert service.cancel_job(job["id"])["status"] == "cancelling"
+    assert _wait_job(service, job, "cancelled")["finishedAt"]
+    assert not list((ws / "gate-queue").iterdir())
+    assert not list(ws.glob("gate-slot-*"))
+    assert not Path(job["resultPath"]).exists()
+    assert (ws / "player-popen.log").exists() == (phase == "running")
+
+
+@pytest.mark.parametrize("failure", ["spawn", "missing-result", "malformed-result"])
+def test_battle_failure_releases_slot(tmp_path, failure):
+    _, service, ws, player, _ = _start_fixture_battle(tmp_path)
+    if failure == "spawn":
+        (ws / "fail-spawn").touch()
+        expected = "fake Player creation failed"
+    elif failure == "missing-result":
+        player.write_text("raise SystemExit(17)\n", encoding="utf-8")
+        expected = "退出码 17"
+    else:
+        player.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "spec = Path(sys.argv[sys.argv.index('--pl-dev-battle') + 1])\n"
+            "Path(json.loads(spec.read_bytes())['result_path']).write_bytes(b'[]')\n",
+            encoding="utf-8",
+        )
+        expected = "结果文件解析失败"
+    job = service.start_battle("character", "111003", spec=_BATTLE_SPEC)
+    assert expected in _wait_job(service, job, "failed")["error"]
+    assert not list(ws.glob("gate-slot-*"))
+    assert not list((ws / "gate-queue").iterdir())
+
+
+def test_missing_shared_launcher_fails_closed(tmp_path, monkeypatch):
+    app, service, ws, _, _ = _start_fixture_battle(tmp_path)
+    (ws / "tools" / "pc_test_launch.py").unlink()
+    monkeypatch.setenv("WF_NO_UNITY_GATE", "1")
+    assert service.status()["player"]["reason"] == "devrun_gate_unavailable"
+    response = app.dispatch("POST", "/api/devrun/battle", {},
+                            {"kind": "character", "id": "111003", "spec": _BATTLE_SPEC})
+    assert response.status == 400 and json.loads(response.body)["code"] == "devrun_gate_unavailable"
+    assert not service.config().dev_root.exists() and not (ws / "player-popen.log").exists()
+
+
+def test_fake_gate_path_environment_cannot_override_discovered_project(tmp_path, monkeypatch):
+    ws = _write_fake_gate(tmp_path)
+    player = ws / "build" / "WFPort.exe"
+    fake_gate = tmp_path / "elsewhere" / "unity_gate.py"
+    monkeypatch.setattr(devrun.paths, "profile_data", lambda: ({}, None))
+    monkeypatch.setenv("WF_DEVRUN_PLAYER_EXE", str(player))
+    monkeypatch.setenv("WF_DEVRUN_UNITY_GATE", str(fake_gate))
+    monkeypatch.delenv("WF_DEVRUN_REPO", raising=False)
+    assert devrun.load_devrun_config().unity_gate == ws / "unity_gate.py"
 
 
 def test_missing_config_returns_clear_error_and_status(tmp_path):
@@ -382,7 +464,6 @@ def test_missing_config_returns_clear_error_and_status(tmp_path):
     app.devrun.service = DevRunService(
         app,
         config_loader=lambda: cfg,
-        gate_factory=lambda c: UnityGateAdapter(slot_dir=tmp_path / "slots", skip_resource_gate=True),
     )
 
     st = json.loads(app.dispatch("GET", "/api/devrun/status", {}).body)
@@ -433,18 +514,13 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
                         ({("common", logical): content[0]}, {}, {}, [], []))
     wfcheck = tmp_path / "wfcheck.py"
     _write_fake_wfcheck(wfcheck, tmp_path / "calls.txt")
-    player = tmp_path / "player.py"
+    player = tmp_path / "WFPort-fake.exe"
     log = tmp_path / "player-args.json"
     _write_fake_player(player, log)
-    slots = tmp_path / "slots"
-    gate = UnityGateAdapter(slot_dir=slots, slots=1, skip_resource_gate=True)
-    unblocked = threading.Event()
-    acquire = gate.try_acquire
-    monkeypatch.setattr(gate, "try_acquire", lambda label: acquire(label) if unblocked.is_set() else None)
-    cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player,
-                      dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
-    app.devrun.service = service = DevRunService(app, config_loader=lambda: cfg,
-        gate_factory=lambda _: gate, poll_interval=0.05)
+    ws = _write_fake_gate(tmp_path, cap=1, real=1)
+    cfg = DevRunConfig(wfcheck=wfcheck, player_exe=player, unity_gate=ws / "unity_gate.py",
+                       dev_data_root=tmp_path / "data", dev_root=tmp_path / "run")
+    app.devrun.service = service = DevRunService(app, config_loader=lambda: cfg, poll_interval=0.05)
     spec = {"quest_id": 1, "party": {"characters": [{"id": int(cid)}]}}
     first = service.validate("character", cid)
     body = {"kind": "character", "id": cid, "revision": 1,
@@ -461,7 +537,7 @@ def test_devrun_revision_binds_validated_bytes_and_queued_job(tmp_path, monkeypa
         assert (Path(job["devDataDir"]) / logical).read_bytes() == b"first"
         assert job["revision"] == 1 and job["draftHash"] == first["draftHash"]
     finally:
-        unblocked.set()
+        (ws / "real").write_text("0", encoding="utf-8")
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if service.get_job(job["id"])["status"] in {"completed", "failed"}:

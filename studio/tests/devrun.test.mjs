@@ -3,13 +3,13 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import ts from "typescript";
 
-async function loadTs(relativePath, replacements = []) {
+async function loadTs(relativePath, replacements = [], compilerOptions = {}) {
   let source = await readFile(new URL(relativePath, import.meta.url), "utf8");
   for (const [pattern, replacement] of replacements) {
     source = source.replace(pattern, replacement);
   }
   const { outputText } = ts.transpileModule(source, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, ...compilerOptions },
   });
   return import("data:text/javascript;base64," + Buffer.from(outputText).toString("base64"));
 }
@@ -29,6 +29,48 @@ test("DevRun normalizes the page revision and shares the same quest, party and o
   assert.equal(seed, "fixed");
   assert.deepEqual(player, simulation);
   assert.deepEqual(simulation, { ...quest, party, ...settings, skill_demo: false });
+});
+
+const battleView = await loadTs("../src/views/devrun/BattleCard.tsx", [
+  [/import \{ useEffect, useRef, useState \} from "preact\/hooks";/, `
+    let snapshot = null;
+    export const setSnapshot = (value) => { snapshot = value; };
+    const useEffect = () => {};
+    const useRef = (current) => ({ current });
+    const useState = (value) => [value === null ? snapshot : value, () => {}];
+    const h = (tag, attrs, ...children) => ({ tag, attrs, children });`],
+  [/import \{[\s\S]*?\} from "\.\.\/\.\.\/devrunApi";/, 'const SHARED_BATTLE_NOTICE = "共同决战";'],
+], { jsx: ts.JsxEmit.React, jsxFactory: "h" });
+
+const battleProps = {
+  kind: "boss", subjectId: "practice:1", candidate: {}, issueCount: 0,
+  selectedQuest: { quest_id: 1, quest_category: 15, name: "练习木桩" },
+  party: {}, partyLabel: "测试队伍",
+};
+
+function viewText(node) {
+  if (typeof node === "string") return node;
+  return node?.children?.map(viewText).join(" ") ?? "";
+}
+
+test("BattleCard renders the shared gate queue label and uses no fabricated slot count", () => {
+  const status = { player: { available: true } };
+  battleView.setSnapshot({ status: "queued", stageLabel: "Unity/Player 已占 1/1，等待中" });
+  assert.match(viewText(battleView.BattleCard({ ...battleProps, status })), /已占 1\/1/);
+  battleView.setSnapshot({ status: "queued", stageLabel: "等待 Unity 统一闸放行" });
+  const waiting = viewText(battleView.BattleCard({ ...battleProps, status }));
+  assert.match(waiting, /等待 Unity 统一闸放行/);
+  assert.doesNotMatch(waiting, /2\/2/);
+});
+
+test("BattleCard shows the shared entrypoint's error and configuration key", () => {
+  battleView.setSnapshot(null);
+  const status = { player: { available: false, path: "WFPort.exe", error: "未找到项目的 Unity 统一启动入口",
+    configKey: "devrun.unity_gate", hint: "需要包含开发通道的 PC 客户端" } };
+  const text = viewText(battleView.BattleCard({ ...battleProps, status }));
+  assert.match(text, /未找到项目的 Unity 统一启动入口/);
+  assert.match(text, /devrun\.unity_gate/);
+  assert.doesNotMatch(text, /WFPort\.exe/);
 });
 
 test("parseIssueRowKey handles bracket row index, skill slash tier, and plain keys", () => {

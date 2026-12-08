@@ -24,8 +24,8 @@ export interface DevRunStatus {
   };
   unityMode: boolean;
   gate: {
-    slots: number;
-    busy: number;
+    slots: number | null;
+    busy: number | null;
     holders: string[];
     available: boolean;
     priorityActive?: boolean;
