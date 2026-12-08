@@ -43,6 +43,7 @@ export interface Template {
 export interface TemplateCatalog {
   templates: Template[]; genders: Record<string, string>; races: Record<string, string>;
   stances: Record<string, string>; types: Record<string, string>;
+  growthCaps: Record<string, number>; manaPaths: string[];
 }
 
 export const characterAuthoring = {

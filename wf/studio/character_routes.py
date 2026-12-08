@@ -136,6 +136,7 @@ class CharacterRoutes:
         from wf_wiki_catalog import GENDERS, RACES, ROLES, TYPES
         from .character_authoring_base import open_character_base
         from .characters import list_characters
+        from .character_authoring_catalog import growth_caps, mana_paths
 
         def run():
             with open_character_base(self.app.source) as base:
@@ -149,7 +150,8 @@ class CharacterRoutes:
                         templates.append({"id": entry["id"], "name": entry["name"], "code": row[0],
                                           "rarity": int(row[2]), "element": int(row[3])})
                 return {"templates": templates, "genders": GENDERS, "races": RACES,
-                        "stances": ROLES, "types": TYPES}
+                        "stances": ROLES, "types": TYPES, "growthCaps": growth_caps(base.source),
+                        "manaPaths": mana_paths(base.source)}
 
         return self._authoring_response(run)
 

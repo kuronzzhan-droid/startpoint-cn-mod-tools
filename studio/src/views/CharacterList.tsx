@@ -86,7 +86,7 @@ export function CharacterList() {
       <div class="page-head">
         <div>
           <h1>找到要修改的角色</h1>
-          <p class="muted">按角色名、称号、ID 或代码名搜索。打开角色只是查看，本版不会写入任何数据。</p>
+          <p class="muted">按角色名、称号、ID 或代码名搜索。打开角色可查看；新建和修改只写草稿，导出前不改游戏数据。</p>
         </div>
         <div class="header-actions">
           <a class="header-btn" href={href({ work: "content", shop: "characters", balance: true })}>平衡表导入</a>

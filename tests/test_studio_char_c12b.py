@@ -1,6 +1,9 @@
 """Editor form progress and read-only C02 growth previews."""
 from copy import deepcopy
 
+from test_studio_character_authoring import DONOR, T, member_name, put
+from test_studio_character_values import leaf, ordered
+
 from test_studio_character_authoring import CREATE, IDENTITY, SPEECH, SUBJECT, _response, formal_authoring  # noqa: F401
 
 
@@ -43,3 +46,23 @@ def test_editor_can_save_and_resume_incomplete_values_without_publishing_stale_c
     assert corrected["revision"] > pending["revision"]
     voice = _response(app, "POST", f"/api/drafts/{IDENTITY['characterId']}/speech", SPEECH)["changeset"]
     assert _response(app, "POST", SUBJECT + "/replay", {"expectedRevision": voice["revision"]})["members"]
+
+
+def seed_native_mana(case):
+    nodes = {
+        "1": leaf([["246213", "5", "10", "ss", "2", "(None)"]]),
+        "2": leaf([["246214", "5", "15", "qwa", "0", "246213"]]),
+        "3": leaf([["246215", "5", "20", "ss", "0", "246214"]]),
+        "4": leaf([["246216", "5", "25", "", "0", "246215"]]),
+    }
+    raw = ordered({DONOR: ordered({"1": ordered(nodes)})})
+    put(case.cfg.store_dir, member_name("common", T.MANA_BOARD), raw)
+
+
+def test_catalog_reports_caps_and_only_observed_native_mana_paths(formal_authoring):
+    seed_native_mana(formal_authoring)
+    app = formal_authoring.new_app()
+    catalog = _response(app, "GET", CREATE + "/templates")
+    assert catalog["growthCaps"] == {"3": 100, "5": 120}
+    assert catalog["manaPaths"] == ["", "qwa", "ss"]
+    assert app.ops.store.load(IDENTITY["characterId"]) is None

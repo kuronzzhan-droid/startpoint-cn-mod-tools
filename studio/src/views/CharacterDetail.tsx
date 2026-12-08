@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AbilityGroup, AbilityRow, api, CharacterDetail, ColumnLabel, onDraftChange } from "../api";
 import { parseIssueRowKey, ValidationIssue } from "../devrunApi";
 import { href, Route } from "../router";
-import { Avatar, Drawer, ElementBadge, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
+import { Avatar, Drawer, Notice, OriginBadge, Rarity, StatusStrip } from "./common";
 import { ChangesPanel, characterSubject, useDraft } from "./Changes";
 import type { PixelSub } from "./PixelGroup";
 import { InfoTip, useDeliveries } from "./Delivery";
@@ -221,7 +221,6 @@ export function CharacterDetailView({ id, tab, sub }: { id: string; tab?: string
         <Avatar id={id} element={element} size={64} />
         <div class="char-header-main">
           <h1>
-            <ElementBadge element={element} />
             {name}
             {rarity ? <Rarity value={rarity} /> : null}
           </h1>

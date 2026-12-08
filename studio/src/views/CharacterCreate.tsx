@@ -9,16 +9,12 @@ import { BaseForm, emptyBase } from "./characterAuthoring/BaseForm";
 import { Field } from "./characterAuthoring/Fields";
 import { ManaForm } from "./characterAuthoring/ManaForm";
 import { MediaForm } from "./characterAuthoring/MediaForm";
+import { CharacterSteps, STEPS, type Step } from "./characterAuthoring/CharacterSteps";
 import { SkillForm } from "./characterAuthoring/SkillForm";
 import "./boss/boss.css";
 import "./characterAuthoring/authoring.css";
 
 const VoiceTab = lazyView(() => import("./VoiceTab"), "VoiceTab");
-const STEPS = [
-  ["identity", "身份"], ["base", "基础与成长"], ["skill", "技能"], ["ability", "词条/队长"],
-  ["mana", "玛纳/觉醒"], ["text", "文案"], ["media", "立绘/像素"], ["voice", "语音"],
-] as const;
-type Step = typeof STEPS[number][0];
 type EditProps = { id?: string; initialStep?: string; embedded?: boolean; focusField?: string };
 
 export function authoringHref(id?: string, step?: string) {
@@ -135,12 +131,7 @@ function CharacterAuthoringForm({ id, initialStep, embedded, focusField }: EditP
   };
   const editText = data.text ?? { name: "", title: "" };
   return <section class="boss-block clone-wizard character-authoring">
-    <ol class="wizard-steps" aria-label="新建角色步骤">
-      {STEPS.map(([key, label]) => <li key={key} class={key === step ? "on" : completed[key] ? "done" : ""}>
-        <button type="button" class="link" aria-current={key === step ? "step" : undefined} disabled={busy || mediaBusy}
-          onClick={() => chooseStep(key)}>{label}{completed[key] ? " ✓" : ""}</button>
-      </li>)}
-    </ol>
+    <CharacterSteps active={step} completed={completed} disabled={busy || mediaBusy} onSelect={chooseStep} />
     <fieldset disabled={busy || mediaBusy}>
       <legend>{STEPS[active][1]}</legend>
       {step === "identity" ? <>

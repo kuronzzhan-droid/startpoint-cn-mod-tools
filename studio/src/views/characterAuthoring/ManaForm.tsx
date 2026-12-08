@@ -1,4 +1,5 @@
-import type { AwakeningInput, ManaInput, ManaNode } from "../../characterAuthoringApi";
+import { useEffect, useState } from "preact/hooks";
+import { characterAuthoring, type AwakeningInput, type ManaInput, type ManaNode } from "../../characterAuthoringApi";
 import { Field, NumberInput } from "./Fields";
 
 const NODE_FIELDS = [
@@ -10,6 +11,14 @@ export function ManaForm({ value, awakening, setMana, setAwakening, cid }: {
   setAwakening: (input?: AwakeningInput) => void; cid: string;
 }) {
   const boards = value?.boards ?? {};
+  const [paths, setPaths] = useState<string[]>([]);
+  const [pathError, setPathError] = useState("");
+  useEffect(() => {
+    let active = true;
+    characterAuthoring.templates().then((catalog) => { if (active) setPaths(catalog.manaPaths); },
+      (error: Error) => { if (active) setPathError(error.message); });
+    return () => { active = false; };
+  }, []);
   const setBoard = (board: string, nodes: ManaNode[]) => {
     const next = { ...boards };
     if (nodes.length) next[board] = nodes;
@@ -18,13 +27,14 @@ export function ManaForm({ value, awakening, setMana, setAwakening, cid }: {
   };
   return <>
     <div data-authoring-field="mana">
+      {pathError ? <p class="error-text" role="alert">{pathError}</p> : null}
       {["1", "2"].map((board) => <section class="ability" key={board} data-authoring-field={"mana." + board}>
         <header><h3>玛纳 {board} 板</h3><button type="button" class="small-btn" onClick={() => {
           const nodes = boards[board] ?? [];
           const slot = Math.max(0, ...nodes.map((node) => node.slot || 0)) + 1;
           setBoard(board, [...nodes, { slot, items: {}, road: "", pedestal: 0 } as ManaNode]);
         }}>添加节点</button></header>
-        {boards[board]?.length ? <ManaNodes cid={cid} board={board} nodes={boards[board]} update={(nodes) => setBoard(board, nodes)} /> : null}
+        {boards[board]?.length ? <ManaNodes cid={cid} board={board} nodes={boards[board]} paths={paths} update={(nodes) => setBoard(board, nodes)} /> : null}
         {board === "2" && boards[board]?.length ? <div class="authoring-fields">
           {["开始", "结束"].map((label, index) => <Field key={label} label={"二板开放" + label} field={"mana.window." + index}>
             <input value={value?.board2Window?.[index] ?? ""} placeholder="YYYY-MM-DD HH:MM:SS" onInput={(e) => {
@@ -70,8 +80,8 @@ export function ManaForm({ value, awakening, setMana, setAwakening, cid }: {
   </>;
 }
 
-function ManaNodes({ cid, board, nodes, update }: {
-  cid: string; board: string; nodes: ManaNode[]; update: (nodes: ManaNode[]) => void;
+function ManaNodes({ cid, board, nodes, paths, update }: {
+  cid: string; board: string; nodes: ManaNode[]; paths: string[]; update: (nodes: ManaNode[]) => void;
 }) {
   const set = (index: number, patch: Partial<ManaNode>) => update(nodes.map((node, i) => i === index ? { ...node, ...patch } : node));
   const idOf = (node: ManaNode) => node.node_id ?? Number(cid) * 2000 + Number(board) * 200 + node.slot;
@@ -90,8 +100,12 @@ function ManaNodes({ cid, board, nodes, update }: {
         {NODE_FIELDS.map(([key, label]) => <td key={key} data-authoring-field={field + "." + key}>
           <NumberInput label={`${board}板第 ${index + 1} 行 ${label}`} value={node[key]} update={(n) => set(index, { [key]: n })} />
         </td>)}
-        <td data-authoring-field={field + ".road"}><input aria-label={`${board}板第 ${index + 1} 行路径`} value={node.road}
-          onInput={(e) => set(index, { road: e.currentTarget.value })} /></td>
+        <td data-authoring-field={field + ".road"}><select aria-label={`${board}板第 ${index + 1} 行路径`} value={node.road}
+          onChange={(e) => set(index, { road: e.currentTarget.value })}>
+          {!paths.includes("") && <option value="" disabled>选择路径</option>}
+          {node.road && !paths.includes(node.road) && <option value={node.road} disabled>{node.road}（草稿原值）</option>}
+          {paths.map((path) => <option key={path} value={path}>{path || "空路径"}</option>)}
+        </select></td>
         <td data-authoring-field={field + ".pedestal"}><select aria-label={`${board}板第 ${index + 1} 行底座`} value={node.pedestal}
           onChange={(e) => set(index, { pedestal: Number(e.currentTarget.value) })}>
           <option value="0">小</option><option value="2">大</option></select></td>

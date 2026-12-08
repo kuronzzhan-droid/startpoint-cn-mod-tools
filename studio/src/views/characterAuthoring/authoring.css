@@ -14,3 +14,7 @@
 .authoring-actions { margin-top: 12px; }
 .authoring-draft-list { margin: 12px 0; }
 .authoring-draft-list ul { margin: 6px 0; }
+.character-authoring .character-steps { flex-wrap: nowrap; overflow-x: auto; padding: 2px 0; }
+.character-steps li { flex: none; display: flex; align-items: center; position: relative; white-space: nowrap; }
+.character-steps li + li { margin-left: 8px; }
+.character-steps .step-separator { position: absolute; right: calc(100% + 5px); color: var(--muted); }

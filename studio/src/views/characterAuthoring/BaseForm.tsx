@@ -4,7 +4,6 @@ import { Notice } from "../common";
 import { Field, NumberInput, SelectField } from "./Fields";
 
 const ELEMENTS = ["火", "水", "雷", "风", "光", "暗"];
-const sampleLevels = (extended?: boolean) => extended ? [1, 80, 100, 120] : [1, 80, 100];
 export const emptyBase: BaseInput = {
   templateId: "", identity: { rarity: 0, element: -1, races: [], type: -1, gender: "", stance: "" },
   growth: { samples: [] },
@@ -28,6 +27,13 @@ export function BaseForm({ value, update, identity, locked, focusField }: {
   const source = JSON.stringify([identity, value.templateId, value.identity, value.growth.samples, value.growth.levels, value.growth.extendedOverLimit]);
   const traits = value.identity;
   const growth = value.growth;
+  const nativeCap = catalog?.growthCaps[String(traits.rarity)];
+  const sampleRows = [...[1, 80, 100].map((level) => ({ level })),
+    { level: nativeCap, cap: true, readOnly: !nativeCap || nativeCap === 100 || (nativeCap > 100 && !growth.extendedOverLimit) },
+  ].map(({ level, ...display }) => ({
+    row: growth.samples?.find(([sampleLevel]) => sampleLevel === level) ?? [level ?? 0, NaN, NaN] as GrowthRow,
+    ...display,
+  }));
   const templates = (catalog?.templates ?? []).filter((item) => item.rarity === traits.rarity && item.element === traits.element);
   const setIdentity = (patch: Partial<BaseInput["identity"]>, resetTemplate = false) =>
     update({ ...value, identity: { ...traits, ...patch }, templateId: resetTemplate ? "" : value.templateId });
@@ -81,9 +87,7 @@ export function BaseForm({ value, update, identity, locked, focusField }: {
           samples: growth.samples?.filter(([l]) => e.currentTarget.checked || l <= 100),
           overrides: growth.overrides?.filter(([l]) => e.currentTarget.checked || l <= 100) })} /> Lv120（需要服务端资格）
     </label> : null}
-    {growth.levels ? null : <StatTable rows={sampleLevels(growth.extendedOverLimit).map((l) =>
-      growth.samples?.find(([level]) => level === l) ?? [l, NaN, NaN])}
-      field="sample" onStat={(level, hp, atk) => setStat("samples", level, hp, atk)} />}
+    {growth.levels ? null : <StatTable rows={sampleRows} field="sample" onStat={(level, hp, atk) => setStat("samples", level, hp, atk)} />}
     <div class="toolbar">
       <button type="button" class="small-btn" disabled={locked || busy || !value.templateId} onClick={preview}>
         {busy ? "生成中……" : "生成并展开逐级表"}
@@ -105,7 +109,9 @@ export function BaseForm({ value, update, identity, locked, focusField }: {
     </div>
     {error ? <Notice kind="error">{error}</Notice> : null}
     {growth.levels || (source === rowSource && rows) ? <div class="authoring-table">
-      <StatTable rows={(growth.levels ?? rows ?? []).map((row) => growth.overrides?.find(([l]) => l === row[0]) ?? row)}
+      <StatTable rows={(growth.levels ?? rows ?? []).map((row) => ({
+        row: growth.overrides?.find(([l]) => l === row[0]) ?? row,
+      }))}
         field="growth" onStat={(level, hp, atk) => {
           if (growth.levels) setStat("levels", level, hp, atk);
           else {
@@ -121,13 +127,20 @@ export function BaseForm({ value, update, identity, locked, focusField }: {
 }
 
 function StatTable({ rows, field, onStat }: {
-  rows: GrowthRow[]; field: string; onStat: (level: number, hp?: number, atk?: number) => void;
+  rows: { row: GrowthRow; cap?: boolean; readOnly?: boolean }[]; field: string; onStat: (level: number, hp?: number, atk?: number) => void;
 }) {
   return <table class="compare-table"><thead><tr><th>等级</th><th>HP</th><th>ATK</th></tr></thead>
-    <tbody>{rows.map(([level, hp, atk]) => <tr key={level} data-authoring-field={field + "." + level}>
-      <th scope="row">Lv{level}</th>
-      <td data-authoring-field={field + "." + level + ".hp"}><NumberInput min={0} label={`Lv${level} HP`} value={hp} update={(n) => onStat(level, n, atk)} /></td>
-      <td data-authoring-field={field + "." + level + ".atk"}><NumberInput min={0} label={`Lv${level} ATK`} value={atk} update={(n) => onStat(level, hp, n)} /></td>
-    </tr>)}</tbody>
+    <tbody>{rows.map(({ row: [level, hp, atk], cap, readOnly }) => {
+      const levelLabel = "Lv" + level;
+      const label = cap ? "超限上限" + (level ? "（" + levelLabel + "）" : "") : levelLabel;
+      const key = field + (cap ? ".cap" : "." + level);
+      return <tr key={key} data-authoring-field={key}>
+        <th scope="row">{label}</th>
+        <td data-authoring-field={key + ".hp"}>{readOnly ? (Number.isFinite(hp) ? hp : "—")
+          : <NumberInput min={0} label={label + " HP"} value={hp} update={(n) => onStat(level, n, atk)} />}</td>
+        <td data-authoring-field={key + ".atk"}>{readOnly ? (Number.isFinite(atk) ? atk : "—")
+          : <NumberInput min={0} label={label + " ATK"} value={atk} update={(n) => onStat(level, hp, n)} />}</td>
+      </tr>;
+    })}</tbody>
   </table>;
 }
