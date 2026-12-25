@@ -728,7 +728,7 @@ class DevRunService:
 
                 mat = _write_dev_data(draft, frozen_root(cfg, draft.draft_hash), directory="d")
             else:
-                mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
+                mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash[:24])
             clean_tables = sorted({str(t).strip() for t in (tables or []) if str(t).strip()})
             cache_key = _canonical_json({
                 "op": "validate",
@@ -843,7 +843,7 @@ class DevRunService:
         with self._request_draft_lock(draft.name, cancel):
             require_current_base(draft, cfg, server_dir=getattr(self.app, "server_dir", None))
             require_baseline_current(cfg, baseline)
-            mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash)
+            mat = _write_dev_data(draft, cfg.dev_data_root / draft.draft_hash[:24])
             cache_key = _canonical_json({
                 "op": "simulate",
                 "hash": mat.draft_hash,
