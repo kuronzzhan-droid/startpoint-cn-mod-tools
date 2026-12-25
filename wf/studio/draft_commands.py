@@ -82,10 +82,7 @@ def add_commands(sub):
 
 def editor(source, store, server_dir=None):
     from .ability import AbilityEditor
-    base = Path(server_dir) / "assets/cdndata" if server_dir is not None else None
-    return AbilityEditor(source, store=store,
-                         server_text=base / "character_text.json" if base else None,
-                         server_rank=base / "character_text_rank_p5b.json" if base else None)
+    return AbilityEditor(source, store=store, server_dir=server_dir)
 
 
 def run_ability(args, source, store):

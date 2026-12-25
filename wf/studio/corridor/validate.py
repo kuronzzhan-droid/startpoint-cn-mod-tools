@@ -11,7 +11,9 @@ import json
 import re
 from functools import lru_cache
 
-from . import catalog, effects as fx, encounters as enc, jsonio, servercheck
+from . import catalog, effects as fx, encounters as enc, event_content, jsonio, servercheck, sr006
+from .layout import RuleTarget
+from .source_map import RuleSourceError, capability_gaps, check_workspace_target, load_rule_target
 from .workspace import SCHEMA_PATH, event_keys, option_key, relic_keys
 
 ELEMENTS = fx.ELEMENTS
@@ -36,15 +38,29 @@ class Findings:
                            "suggested_fix": fix})
 
 
-def schema_errors(workspace: dict) -> list[dict]:
+def _schema_errors(value, validator) -> list[dict]:
     out = []
-    for err in sorted(_validator().iter_errors(workspace), key=lambda e: [str(p) for p in e.absolute_path])[:200]:
-        pointer = "/" + "/".join(str(p) for p in err.absolute_path)
+    for err in sorted(validator.iter_errors(value), key=lambda e: [str(p) for p in e.absolute_path])[:200]:
+        pointer = "/" + "/".join(str(p).replace("~", "~0").replace("/", "~1") for p in err.absolute_path)
         message = err.message
         if err.validator == "oneOf" and len(message) > 240:
             message = "不符合任何允许的形状（效果类型未登记、参数越界，或 effect/effects 同时存在）"
         out.append({"pointer": pointer, "message": message[:400]})
     return out
+
+
+def schema_errors(workspace: dict) -> list[dict]:
+    return _schema_errors(workspace, _validator())
+
+
+@lru_cache(maxsize=None)
+def _contract_validator(name: str):
+    validator = _validator()
+    return validator.evolve(schema={"$defs": validator.schema["$defs"], "$ref": f"#/$defs/{name}"})
+
+
+def contract_errors(value, name: str) -> list[dict]:
+    return _schema_errors(value, _contract_validator(name))
 
 
 def _master_checks(f: Findings, ws, master):
@@ -355,12 +371,29 @@ def _pool_checks(f: Findings, ws, master):
     return chars, weapons
 
 
-def validate(workspace: dict, master, base_ws: dict | None = None) -> dict:
+def _target_checks(findings, workspace, rule_target):
+    if "rule_target" not in workspace["source"] and "effective_inputs" not in workspace["data"]:
+        return
+    try:
+        if rule_target is None:
+            raise RuleSourceError("missing_target", "草稿需要显式的审定规则输入锁")
+        target = load_rule_target(rule_target)
+        check_workspace_target(workspace, target)
+        for pointer, fields, reason in capability_gaps(workspace, target):
+            findings.add("B-014", pointer, reason, entity_type="source_field", related=fields)
+        findings.items.extend(sr006.findings(workspace, target.data))
+        event_content.findings(workspace, target.data, findings)
+    except RuleSourceError as exc:
+        findings.add("B-013", exc.pointer, str(exc), entity_type="source", related=(exc.code,))
+
+
+def validate(workspace: dict, master, base_ws: dict | None = None, *, rule_target: RuleTarget | None = None) -> dict:
     f = Findings()
     for err in schema_errors(workspace):
         f.add("B-001", err["pointer"], "结构校验失败：" + err["message"])
     _master_checks(f, workspace, master)
     _id_checks(f, workspace)
+    _target_checks(f, workspace, rule_target)
     try:
         _locale_checks(f, workspace)
         _content_checks(f, workspace, base_ws)

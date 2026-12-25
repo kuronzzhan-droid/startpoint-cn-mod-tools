@@ -11,7 +11,7 @@ import threading
 from .edit_state import freeze_tree, merge_keys, digest
 from .edit_bytes import append_values
 from .scene_import import AQ
-from .scene_server_projection import (ITEM, RARE, SCORE, SHOP, changed_projection, number,
+from .scene_server_projection import (ITEM, RARE, SCORE, SHOP, advent_shop_mapping, changed_projection, number,
                                       original_rows, product, quest, reward, rows)
 from .scene_types import CAS, CONTINUE_PREFIX, parse_continue_cost
 from wf.deliver.json_merge import _json_spans, _pairs
@@ -171,7 +171,7 @@ def _project(state, spec, current):
         after, original = product(row, event), product(baseline[pid], event)
         products[pid] = changed_projection(products.get(pid), original, after,
             target=f"event_item_shop.json/0/{event}/{pid}", drift=drift, creating=creating)
-        mapping = {"eventType": 0, "eventId": number(event)}
+        mapping = advent_shop_mapping(event)
         existing = current["event_item_shop_id_map.json"].get(pid)
         if not creating and existing is not None and existing != mapping:
             raise ValueError("现有商品 ID 映射不指向当前活动")

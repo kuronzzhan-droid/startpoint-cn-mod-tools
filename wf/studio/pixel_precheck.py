@@ -21,7 +21,9 @@ import base64
 import binascii
 import io
 import re
+import struct
 import zipfile
+import zlib
 
 from PIL import Image
 
@@ -267,6 +269,42 @@ def precheck(ops, cid: str, request: dict) -> dict:
     return {"characterId": cid, "family": family, "actions": results, "composite": composite,
             "unmatched": unmatched, "ignored": ignored, "checks": checks, "counts": counts,
             "ready": [i["action"] for i in results if i["ok"]], "saved": saved, "applied": bool(saved)}
+
+
+def precheck_new_character(code: str, families: dict[str, list[bytes]]) -> dict:
+    """Return readiness and stored-state bytes for C12A without writing a draft."""
+    from .pixel_import import remap_imported_family
+    from .pixel_workshop import FAMILY_FILES, SPECIAL_REQUIRED
+    from .scratch import _old_code
+
+    if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]+", code):
+        raise DraftError("角色 code 必须只含小写字母、数字和下划线")
+    if not isinstance(families, dict) or not families:
+        raise DraftError("至少需要一组四件像素资源")
+    for family in families:
+        if family not in FAMILY_FILES:
+            raise DraftError(f"未知像素族：{family}")
+    results = []
+    for family, raws in sorted(families.items()):
+        if not isinstance(raws, (list, tuple)) or len(raws) != 4 or not all(isinstance(raw, bytes) for raw in raws):
+            raise DraftError(f"{family} 四件不全")
+        try:
+            result = remap_imported_family(raws, _old_code(raws), code)
+        except DraftError:
+            raise
+        except (AttributeError, LookupError, TypeError, ValueError, struct.error, zlib.error) as exc:
+            raise DraftError(f"{family} 四件解不开：{exc}") from exc
+        if family != result["family"]:
+            raise DraftError(f"导入槽是 {family}，frame.name 中的族是 {result['family']}")
+        required = BASE_SLOTS if family == "pixelart" else SPECIAL_REQUIRED
+        missing = sorted(set(required).difference(result["actions"]))
+        results.append({"family": family, "code": code, "endpoints": result["endpoints"],
+                        "actions": result["actions"], "missingActions": missing,
+                        "sourceCode": result["sourceCode"], "stored": result["stored"],
+                        "checks": result["checks"]})
+    if "pixelart" not in families:
+        raise DraftError("新角色缺少普通 pixelart 像素族")
+    return {"code": code, "families": results, "ready": all(not item["missingActions"] for item in results)}
 
 
 def _box(importer, code: str, family: str) -> tuple[int, int]:

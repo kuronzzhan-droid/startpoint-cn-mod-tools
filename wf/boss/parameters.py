@@ -69,6 +69,13 @@ def number(value):
     return format(value.normalize(), "f")
 
 
+def encounter_level(value):
+    text = number(value)
+    if Decimal(text) != int(Decimal(text)) or int(text) > 999:
+        raise ValueError("level must be an integer in 1..999")
+    return int(text)
+
+
 def validate_bgm(state, value):
     # BattleQuestBaseImpl.getBgmGroup resolves this value through the master,
     # whose row then selects the actual normal / boss / transition audio.
@@ -97,9 +104,7 @@ def apply_values(values, kind, parameters):
                 raise ValueError("bgm requires an existing BGM group ID")
             text = value
         else:
-            text = number(value)
-            if key == "level" and (Decimal(text) != int(Decimal(text)) or int(text) > 999):
-                raise ValueError("level must be an integer in 1..999")
+            text = str(encounter_level(value)) if key == "level" else number(value)
         for column in mapping[key]:
             if key.endswith("Scale"):
                 current, factor = Decimal(number(values[column])), Decimal(text)

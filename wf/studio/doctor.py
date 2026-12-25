@@ -57,7 +57,7 @@ def run_doctor(*, fast=False, source=None, server_dir=None, static=None):
         return "warn" if state["stale"] else "ok", state["reason"]
 
     add("frontend", frontend, "在 studio 目录运行 npm ci 和 npm run build，或运行 studio.bat")
-    counts = {status: sum(i["status"] == status for i in items) for status in ("ok", "warn", "fail")}
+    counts = {status: sum(i["status"] == status for i in items) for status in ("ok", "info", "warn", "fail")}
     return {"ok": counts["fail"] == 0, "mode": "fast" if fast else "full", "counts": counts, "items": items}
 
 

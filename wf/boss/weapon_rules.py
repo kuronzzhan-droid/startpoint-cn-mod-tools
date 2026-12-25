@@ -11,17 +11,28 @@ AWAKENING = "assets/equipment_awakening_material.json"
 CUSTOM = "master/string/custom_ability_string.orderedmap"
 
 
-def check_ability_rows(table, text, *, client_profile=None, provides=None):
+def check_ability_rows(table, text, *, client_profile=None, provides=None, unity_evidence=None):
     import wf_client_legality
-    from wf.apk.kinds import inspect_profile, inspect_provides, kind_supported
     from wf.caps.facts import table_signals
-    from wf.caps.profiles import load_profiles, read_client
-    if client_profile is False:
-        raise ValueError("weapon kind validation requires a selected client profile or explicit provides")
-    report = (inspect_provides(read_client(provides)) if provides is not None and client_profile is None
-              else inspect_profile(client_profile or load_profiles()[0]))
-    if report["mismatches"]:
-        raise ValueError("weapon kind registry disagrees with actual SWF branches")
+    from wf.studio.capability_artifacts import UnityKindSource
+    from wf.studio.devrun import load_devrun_config
+    from wf.studio.devrun_base import unity_tree
+
+    if unity_evidence is None and provides is None and (client_profile is None or client_profile is False):
+        config = load_devrun_config()
+        tree = unity_tree(config)
+        if tree is not None or config.store_dir is not None:
+            unity_evidence = UnityKindSource(tree)
+    if unity_evidence is None:
+        if client_profile is False:
+            raise ValueError("weapon kind validation requires a selected client profile or explicit provides")
+        from wf.apk.kinds import inspect_profile, inspect_provides, kind_supported
+        from wf.caps.profiles import load_profiles, read_client
+
+        report = (inspect_provides(read_client(provides)) if provides is not None and client_profile is None
+                  else inspect_profile(client_profile or load_profiles()[0]))
+        if report["mismatches"]:
+            raise ValueError("weapon kind registry disagrees with actual SWF branches")
     logical = SOUL if table == "ability_soul" else ENH_ABILITY
     width = wf_describe.layout(table)["ncols"]
     for index, row in enumerate(s.parse_rows(text)):
@@ -31,8 +42,16 @@ def check_ability_rows(table, text, *, client_profile=None, provides=None):
         if problems:
             raise ValueError(f"{table} row {index} kind/fields: {'; '.join(problems)}")
     for signal, value in table_signals(logical, ("candidate",), text):
-        if signal == "kind_site" and not kind_supported(report, table, value["block"], value["kind"]):
-            raise ValueError(f"weapon kind unsupported by real SWF: {table}.{value['block']}={value['kind']}")
+        if signal != "kind_site":
+            continue
+        block, kind, row = value["block"], value["kind"], value["row"]
+        if unity_evidence is not None:
+            evidence = unity_evidence.check(table, block, kind)
+            if evidence.state != "源码已验证":
+                source = evidence.source or "缺少 Unity 源码目录"
+                raise ValueError(f"待验证：武器 kind {table}/{row}/{block}={kind} 缺少 Unity 解析证据（{source}）")
+        elif not kind_supported(report, table, block, kind):
+            raise ValueError(f"weapon kind unsupported by real SWF: {table}.{block}={kind}")
 
 
 def awakening_materials(state, source):

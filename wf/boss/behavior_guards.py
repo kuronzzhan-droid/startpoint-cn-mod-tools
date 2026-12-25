@@ -58,7 +58,7 @@ def borrowed_check(view, roots, receiver_row):
     return closure, effect_dependencies(view, closure, int(receiver_row[0]))
 
 
-def _absolute_positions(tree):
+def absolute_positions(tree):
     return {node[1] for node in walk(tree) if isinstance(node, list) and len(node) == 2
             and node[0] == 'Absolute' and isinstance(node[1], str)}
 
@@ -88,7 +88,7 @@ def check_behavior_positions(view, document):
         if raw is None:
             issues.append(f'{enemy["code"]}: esdl 缺失 {logical}')
             continue
-        for name in sorted(_absolute_positions(decode_esdl(raw)['tree']) - waves[str(enemy['wave'])]):
+        for name in sorted(absolute_positions(decode_esdl(raw)['tree']) - waves[str(enemy['wave'])]):
             issues.append(f'{enemy["code"]}: esdl 引用缺失站位 {name}（C14102）')
     return result('boss.behavior-positions', '问题' if issues else '待验证' if pending else '满足' if checked else '不适用',
                   ('逐波核对 GeneralBoss/Funnel 动作闭包及 StandardBoss esdl 命名站位' + (': ' + '; '.join(issues) if issues else '')), blocking=bool(issues), issues=issues, checked=checked,

@@ -10,15 +10,26 @@ const CONSTRAINT: Record<string, string> = { "2": "两态", "0": "未进化", "1
 export function VoiceTab({ characterId }: { characterId: string }) {
   const [data, setData] = useState<VoiceLines | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const reload = () => drafts.voiceLines(characterId).then((value) => { setData(value); setError(null); }, (e: Error) => setError(e.message));
   useEffect(() => {
+    let request = 0;
+    const reload = async () => {
+      const current = ++request;
+      try {
+        const value = await drafts.voiceLines(characterId);
+        if (current === request) { setData(value); setError(null); }
+      } catch (e) {
+        if (current === request) setError((e as Error).message);
+      }
+    };
     setData(null);
-    reload();
-    return onDraftChange((cid) => { if (cid === characterId) reload(); });
+    setError(null);
+    void reload();
+    const unsubscribe = onDraftChange((cid) => { if (cid === characterId) void reload(); });
+    return () => { ++request; unsubscribe(); };
   }, [characterId]);
 
   if (error && !data) return <Notice kind="error">语音读取失败：{error}</Notice>;
-  if (!data) return <div class="loading">正在读取台词与语音……</div>;
+  if (!data || data.characterId !== characterId) return <div class="loading">正在读取台词与语音……</div>;
   return (
     <div class="voice">
       <p class="hint">
@@ -34,14 +45,17 @@ export function VoiceTab({ characterId }: { characterId: string }) {
           <tr><th>台词</th><th>A 原版</th><th>B 新版（草稿）</th><th>替换</th></tr>
         </thead>
         <tbody>
-          {data.lines.map((line) => <VoiceRow line={line} characterId={characterId} />)}
+          {data.lines.map((line) => <VoiceRow key={line.speechRow ?? line.voice}
+            line={line} characterId={characterId} speechChangeId={data.speechChangeId} />)}
         </tbody>
       </table>
     </div>
   );
 }
 
-function VoiceRow({ line, characterId }: { line: VoiceLine; characterId: string }) {
+function VoiceRow({ line, characterId, speechChangeId }: {
+  line: VoiceLine; characterId: string; speechChangeId: string | null;
+}) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const a = useRef<HTMLAudioElement>(null);
@@ -76,6 +90,8 @@ function VoiceRow({ line, characterId }: { line: VoiceLine; characterId: string 
             {line.kind === "0" ? ` · ${CONSTRAINT[line.constraint ?? ""] ?? "条件待核实"}` : ""}
             {line.kind === "1" ? ` · evo_level=${line.evoLevel}` : ""}</span> : null}</div>
         {line.subtitle ? <div class="speech-text small">{line.subtitle}</div> : null}
+        {line.draftSpeechRow && speechChangeId ? <SpeechAdd key={speechChangeId} cid={characterId}
+          edit={{ line, target: { changeId: speechChangeId, row: line.draftSpeechRow } }} /> : null}
       </td>
       <td>
         {line.voice && line.present ? (
@@ -98,8 +114,12 @@ function VoiceRow({ line, characterId }: { line: VoiceLine; characterId: string 
         {line.voice ? (
           <>
             <label class="upload-btn small">{busy ? "转码中……" : draft ? "重新上传" : "上传音频"}
-              <input type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a" disabled={busy}
-                onChange={(e) => upload((e.target as HTMLInputElement).files?.[0])} />
+              <input type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a" disabled={busy || !drafts.hasToken()}
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = "";
+                  void upload(file);
+                }} />
             </label>
             {draft && line.present ? <button class="small-btn" onClick={playAB}>A→B 连播</button> : null}
             {draft ? <button class="small-btn ghost" onClick={() => drafts.revert(characterId, draft.id).catch((e: Error) => setErr(e.message))}>撤销</button> : null}

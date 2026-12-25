@@ -3,7 +3,7 @@ from pathlib import Path
 import hashlib
 import zlib
 
-from .drafts import DraftError
+from .drafts import DraftError, validate
 from .id_catalog import TABLES, SERVER_FILES, load_json, table_ids, server_ids
 
 
@@ -28,7 +28,15 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
         for kind in ("weapon", "soul_item"):
             add(kind, owner, owner, "draft", origin)
     _reservations(draft.get("reservations", {}), add, owner, origin)
-    operations = []
+    if "characterCreate" in draft:
+        from .clone_ids import character_string_ids
+        validate(draft)
+        if Path(origin).parent.name != owner:
+            raise DraftError(f"正式角色草稿 ID 与目录不一致：{origin}")
+        add("action_skill", draft["code"], owner, "draft", origin)
+        for identity in character_string_ids(draft):
+            add("string_id", identity, owner, "draft", origin)
+    operations, formal_operations = [], []
     for change in draft.get("changes", []):
         if not isinstance(change, dict) or not isinstance(change.get("params", {}), dict):
             raise DraftError(f"草稿 change / params 必须是对象: {origin}")
@@ -77,6 +85,11 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
             text = req.get("text", {})
             if not isinstance(text, dict):
                 raise DraftError(f"草稿 text 必须是对象: {origin}")
+            if "characterCreate" in draft and change["kind"] == "ability_edit" and "rankText" in params:
+                # C06 records private strings explicitly. Shared references in the rows
+                # participate in readback without becoming private claims of this draft.
+                formal_operations.extend(req.get("operations", []))
+                continue
             for section in ("custom_ability_string", "desc_override"):
                 for key in text.get(section, {}):
                     add("string_id", str(key), owner, "draft", origin)
@@ -84,6 +97,9 @@ def _requests(draft, add, origin, known_strings, source, table_rows):
     from .id_requests import ability_ids
     for kind, identity in ability_ids(operations, source, table_rows):
         add(kind, identity, owner, "draft", origin)
+    for kind, identity in ability_ids(formal_operations, source, table_rows):
+        if kind != "string_id":
+            add(kind, identity, owner, "draft", origin)
 
 
 def _table_payload(payload, item):
@@ -125,7 +141,18 @@ def _owned_rows(change, logical, rows):
     return {key: rows[key] for key in keys}
 
 
-def collect_drafts(root, add, *, known_strings=(), source=None):
+def draft_files(root, *, exclude=None):
+    root = Path(root).resolve()
+    skip = Path(exclude).resolve() if exclude is not None else None
+    for filename in sorted(root.rglob("changeset.json")):
+        resolved = filename.resolve()
+        if not resolved.is_relative_to(root):
+            raise DraftError(f"草稿 ID 来源越界: {filename}")
+        if resolved.parent != skip:
+            yield filename
+
+
+def collect_drafts(root, add, *, known_strings=(), source=None, exclude=None):
     root = Path(root).resolve()
     if not root.exists():
         return
@@ -138,9 +165,7 @@ def collect_drafts(root, add, *, known_strings=(), source=None):
         for name in names:
             server_kinds.setdefault(name, []).append(kind)
     # Recursive enumeration includes character, scratch, boss and weapons directories.
-    for filename in sorted(root.rglob("changeset.json")):
-        if not filename.resolve().is_relative_to(root):
-            raise DraftError(f"草稿 ID 来源越界: {filename}")
+    for filename in draft_files(root, exclude=exclude):
         draft = load_json(filename)
         if (not isinstance(draft, dict) or not isinstance(draft.get("changes"), list)
                 or not isinstance(draft.get("characterId"), str)):

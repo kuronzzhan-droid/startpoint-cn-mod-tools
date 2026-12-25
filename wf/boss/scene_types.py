@@ -8,6 +8,7 @@ from .schema import parse_rows
 
 AE = "master/quest/event/advent_event.orderedmap"
 AQ = "master/quest/event/advent_event_quest.orderedmap"
+EVENT_LIST = "master/quest/event/event_list.orderedmap"
 CAS = "master/string/custom_ability_string.orderedmap"
 BGM_GROUP = "master/battle/asset/battle_bgm_group.orderedmap"
 SHOP = "master/shop/event_item_shop.orderedmap"
@@ -37,6 +38,19 @@ DATETIME_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$")
 EVENT_CODE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 INT32_RE = re.compile(r"^(?:0|[1-9][0-9]{0,9})$")
 CONTINUE_RE = re.compile(r"^([1-9][0-9]{0,9}):([1-9][0-9]{0,9})$")
+ADVENT_SINGLE_CATEGORY = 7
+ADVENT_TIER_MODULUS = 1000
+
+
+def advent_quest_path(quest, *, expected_event=None):
+    if not isinstance(quest, str) or not INT32_RE.fullmatch(quest) or int(quest) > 2147483647:
+        raise ValueError("Advent quest ID 必须是规范 Int32")
+    event, tier = divmod(int(quest), ADVENT_TIER_MODULUS)
+    if expected_event is not None and str(event) != expected_event:
+        raise ValueError(f"Advent 既有活动前缀不匹配：quest {quest} 属于 {event}，请求 {expected_event}")
+    if not event or not tier:
+        raise ValueError("Advent quest ID 必须包含正活动 ID 和 1–999 难度")
+    return str(event), str(tier)
 
 
 def parse_jst_datetime(value, label: str, *, allow_none: bool = False) -> datetime | None:

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from . import jsonio
 from .catalog import load_master
-from .layout import CONTENT_ID, MASTER_FILES, RUNTIME_FILES, CorridorConfig
+from .layout import CONTENT_ID, MASTER_FILES, RUNTIME_FILES, CorridorConfig, RuleTarget
+from .source_map import check_workspace_target, load_rule_target
 
 SCHEMA_PATH = Path(__file__).resolve().parents[3] / "schemas" / "rogue-corridor-content.schema.json"
 RELIC_ID = re.compile(r"^r(\d{3,6})$")
@@ -99,28 +100,42 @@ def build_workspace(data: dict, raws: dict[str, bytes], master, previous: dict |
                         ("reserved_option_ids", [i for ids in option_ids.values() for i in ids])):
         seen = set(lifecycle[key])
         lifecycle[key].extend(v for v in values if isinstance(v, str) and v not in seen and not seen.add(v))
-    alive = {("relic", r.get("relic_id")) for r in data["relics"]} | {("event", e.get("event_id")) for e in data["events"]}
-    lifecycle["tombstones"] = [t for t in lifecycle["tombstones"] if (t["kind"], t["id"]) not in alive]
     return {"document_type": "rogue_content_workspace", "schema_version": 1, "content_id": CONTENT_ID,
             "revision": (previous or {}).get("revision", 0), "source": source, "data": data, "policy": policy,
             "lifecycle": lifecycle}
 
 
-def import_from_sources(cfg: CorridorConfig, previous: dict | None = None) -> tuple[dict, dict[str, bytes]]:
+def bind_rule_target(workspace: dict, source: RuleTarget) -> dict:
+    """Attach editable JSON to a legacy draft, or recheck a previously bound draft."""
+    target = load_rule_target(source)
+    if "rule_target" in workspace["source"] or "effective_inputs" in workspace["data"]:
+        check_workspace_target(workspace, target)
+        return copy.deepcopy(workspace)
+    draft = copy.deepcopy(workspace)
+    draft["source"]["rule_target"] = target.pin
+    draft["data"]["effective_inputs"] = target.data
+    return draft
+
+
+def import_from_sources(cfg: CorridorConfig, previous: dict | None = None, *,
+                        rule_target: RuleTarget | None = None) -> tuple[dict, dict[str, bytes]]:
     data, raws = read_sources(cfg)
     masters = {spec.key: cfg.source_path(spec) for spec in MASTER_FILES}
     master = load_master(masters["tier_table"], masters["soul_catalog"])
-    return build_workspace(data, raws, master, previous), raws
+    workspace = build_workspace(data, raws, master, previous)
+    if rule_target is not None:
+        workspace = bind_rule_target(workspace, rule_target)
+    return workspace, raws
 
 
 # ---------------------------------------------------------------- ids
-def next_id(prefix: str, workspace: dict) -> str:
+def next_id(prefix: str, workspace: dict, additional_ids=()) -> str:
     pattern = RELIC_ID if prefix == "r" else EVENT_ID
     life = workspace["lifecycle"]
     pool = ([r.get("relic_id") for r in workspace["data"]["relics"]] + life["reserved_relic_ids"]) if prefix == "r" else \
         ([e.get("event_id") for e in workspace["data"]["events"]] + life["reserved_event_ids"])
     pool += [t["id"] for t in life["tombstones"] if t["kind"] == ("relic" if prefix == "r" else "event")]
-    numbers = [int(m.group(1)) for v in pool if isinstance(v, str) and (m := pattern.match(v))]
+    numbers = [int(m.group(1)) for v in (*pool, *additional_ids) if isinstance(v, str) and (m := pattern.match(v))]
     return f"{prefix}{(max(numbers) + 1 if numbers else 1):03d}"
 
 

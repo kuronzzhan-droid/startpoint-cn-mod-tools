@@ -127,3 +127,14 @@ for (const [kind, cases] of [["readonly", readonly], ["mutation", mutations]]) {
     });
   }
 }
+
+test("speech append and replacement send distinct payloads to the same draft route", async () => {
+  const h = harness();
+  const rows = [["1", "", "1", "First line\nSecond line", "(None)"]];
+  await h.api.drafts.addSpeech("1", rows);
+  await h.api.drafts.addSpeech("1", rows, { changeId: "speech-1", row: 2 });
+  assert.deepEqual(h.calls.map(call => [call.url, JSON.parse(call.init.body)]), [
+    ["/api/drafts/1/speech", { rows }],
+    ["/api/drafts/1/speech", { rows, replace: { changeId: "speech-1", row: 2 } }],
+  ]);
+});

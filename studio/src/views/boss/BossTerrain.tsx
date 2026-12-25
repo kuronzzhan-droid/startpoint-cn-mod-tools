@@ -1,3 +1,4 @@
+import type { BossTarget } from "./devrunTargets";
 // 地形：逐层画出 1080×1920 的战场（边界 / 9 个复活位 / 命名站位 / boss 初始位置），
 // 拖动或新增命名站位、换成已有地形、复制已有战斗层追加一波。每次只提交一个操作，先实时预检再写入草稿。
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -58,8 +59,8 @@ function referencedNames(behavior: BehaviorDoc | null, wave: string): Set<string
   return names;
 }
 
-export function BossTerrain({ doc, questId, rev, list, options, onPreview, onWritten }: {
-  doc: BossDoc; questId: string; rev: string; list: BossList | null; options: BossOptions | null;
+export function BossTerrain({ doc, questId, rev, list, options, target, onPreview, onWritten }: {
+  doc: BossDoc; questId: string; rev: string; list: BossList | null; options: BossOptions | null; target?: BossTarget;
   onPreview: (s: PreviewState) => void; onWritten: () => void;
 }) {
   const terrain = useSection<TerrainDoc>(questId, "terrain", rev);
@@ -69,6 +70,13 @@ export function BossTerrain({ doc, questId, rev, list, options, onPreview, onWri
   const data = terrain.data;
   const layers = data?.waves ?? [];
   const layer = layers[Math.min(layerIndex, Math.max(0, layers.length - 1))];
+
+  useEffect(() => {
+    if (!target || !data || !/^\d+$/.test(target.wave)) return;
+    const index = Number(target.wave);
+    if (data.waves[index]) { setLayerIndex(index); setMode("positions"); }
+  }, [data, target?.wave, target?.kind, target?.key]);
+  const layerTarget = layerIndex === Number(target?.wave) ? target : undefined;
 
   if (doc.routing.kind === "BothBoss") return <Notice kind="warn">五重入口（BothBoss）只读：地形属于隐藏关，请打开左侧对应的隐藏关。</Notice>;
   if (terrain.error) return <Notice kind="error">读取地形失败：{terrain.error}</Notice>;
@@ -108,7 +116,7 @@ export function BossTerrain({ doc, questId, rev, list, options, onPreview, onWri
         ) : null}
       </section>
       {mode === "positions" && layer ? (
-        <PositionsEditor key={rev + layer.name} doc={doc} questId={questId} layer={layer} behavior={behavior.data}
+        <PositionsEditor key={rev + layer.name} doc={doc} questId={questId} layer={layer} behavior={behavior.data} target={layerTarget}
           onPreview={onPreview} onWritten={onWritten} />
       ) : mode === "replace" && layer ? (
         <ReplaceEditor doc={doc} questId={questId} current={data} layerIndex={layerIndex} options={options}
@@ -125,8 +133,9 @@ export function BossTerrain({ doc, questId, rev, list, options, onPreview, onWri
 interface Marker { name: string; rect: Rect; tone: "pos" | "pending" | "ghost"; note?: string }
 
 /** One terrain layer on a 1080×1920 stage (the BOUNDS box); drag a named position when `onDrag` is set. */
-export function TerrainCanvas({ layer, markers, bosses, referenced, selected, onSelect, onDrag, caption, view = VIEW }: {
+export function TerrainCanvas({ layer, markers, bosses, referenced, selected, selectedObject, onSelect, onDrag, caption, view = VIEW }: {
   layer: TerrainLayer; markers?: Marker[]; bosses?: { name: string; label: string }[]; referenced?: Set<string>;
+  selectedObject?: number;
   selected?: string | null; onSelect?: (name: string) => void; onDrag?: (name: string, x: number, y: number) => void;
   caption?: string; view?: number;
 }) {
@@ -164,13 +173,19 @@ export function TerrainCanvas({ layer, markers, bosses, referenced, selected, on
     ctx.strokeStyle = "#51cf66"; ctx.lineWidth = 6; ctx.strokeRect(3, 3, STAGE.w - 6, STAGE.h - 6);
     label("边界 BOUNDS", 12, 44, "#8ce99a");
     // Other objects (walls, gates, spawns, items) in grey.
-    for (const o of layer.objects) {
+    for (const [index, o] of layer.objects.entries()) {
       const type = String(o.type ?? "");
       if (["BOUNDS", "COFFIN", "CUSTOM_POSITION"].includes(type) || typeof o.x !== "number" || typeof o.y !== "number") continue;
       const p = toStage(o.x as number, o.y as number);
       const line = (o.polyline ?? o.polygon) as { x: number; y: number }[] | undefined;
       ctx.strokeStyle = type.startsWith("WALL") ? "rgba(173,181,189,0.85)" : type === "GATE" || type === "TRANSIT" ? "#ffd43b" : "rgba(173,181,189,0.45)";
       ctx.lineWidth = type.startsWith("WALL") ? 6 : 3;
+      if (index === selectedObject) {
+        ctx.strokeStyle = "#ffd43b";
+        ctx.lineWidth = 8;
+        label(String(o.name || o.type), p.x, p.y - 6, "#ffe066");
+        ctx.strokeRect(p.x - 12, p.y - 12, 24, 24);
+      }
       if (Array.isArray(line) && line.length) {
         ctx.beginPath();
         line.forEach((pt, i) => (i ? ctx.lineTo(p.x + pt.x * K, p.y + pt.y * K) : ctx.moveTo(p.x + pt.x * K, p.y + pt.y * K)));
@@ -261,12 +276,17 @@ function Legend() {
 
 // ---------------------------------------------------------------------------------- positions
 
-function PositionsEditor({ doc, questId, layer, behavior, onPreview, onWritten }: {
-  doc: BossDoc; questId: string; layer: TerrainLayer; behavior: BehaviorDoc | null;
+function PositionsEditor({ doc, questId, layer, behavior, target, onPreview, onWritten }: {
+  doc: BossDoc; questId: string; layer: TerrainLayer; behavior: BehaviorDoc | null; target?: BossTarget;
   onPreview: (s: PreviewState) => void; onWritten: () => void;
 }) {
   const b = boundsOf(layer);
   const [selected, setSelected] = useState<string | null>(layer.custom_positions[0]?.name ?? null);
+  useEffect(() => {
+    if (target?.kind === "position" && layer.custom_positions.some((position) => position.name === target.key)) {
+      setSelected(target.key ?? null);
+    }
+  }, [layer, target?.kind, target?.key]);
   const [pending, setPending] = useState<Pending | null>(null);
   const [newName, setNewName] = useState("");
   const bosses = useMemo(() => bossPositions(doc, behavior, layer.name), [doc, behavior, layer.name]);
@@ -321,7 +341,7 @@ function PositionsEditor({ doc, questId, layer, behavior, onPreview, onWritten }
     <div class="terrain-edit">
       <div class="terrain-grid">
         <div>
-          <TerrainCanvas layer={layer} markers={markers} bosses={bosses} referenced={referenced} selected={pending?.name ?? selected}
+          <TerrainCanvas layer={layer} markers={markers} bosses={bosses} selectedObject={target?.kind === "object" ? Number(target.key) : undefined} referenced={referenced} selected={pending?.name ?? selected}
             onSelect={(name) => { setSelected(name); }} caption={`第 ${Number(layer.name) + 1} 波 · 拖动站位即可移动`}
             onDrag={(name, x, y) => {
               if (pending?.action === "add" && name === (pending.name || "新站位")) setPending({ ...pending, x: String(x), y: String(y) });

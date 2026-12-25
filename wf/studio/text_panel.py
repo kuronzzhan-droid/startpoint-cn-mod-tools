@@ -34,7 +34,7 @@ HOUSE_RULES = [
     {"id": "house.core-name", "title": "不用「…之核」命名",
      "requirement": "称号、技能名和引号里的名称不得采用「…之核」",
      "rules": ["text.core_name", "text.standard.skill-name"],
-     "surfaces": ["desc_override", "custom_ability_string", "action_skill", "action_skill_name"]},
+     "surfaces": ["desc_override", "custom_ability_string", "action_skill", "action_skill_name", "title"]},
     {"id": "house.main-icon", "title": "主位限定行带主位图标",
      "requirement": "主位限定的槽（能力 c1≠true）每行以「 <icon id='main'>  」开头（前 1 个空格、后 2 个空格）；"
                     "不写字面「Ⓜ」",
@@ -53,11 +53,37 @@ MAIN_ICON = " <icon id='main'>  "
 _ICON = re.compile(r"<icon id='main'>")
 _AWAKEN_DUAL = re.compile(r"[（(]\s*觉醒后|觉醒后\s*[+＋]?\s*\d")
 _SLASH = re.compile(r"[／]")
+IDENTITY_COLUMNS = ((0, "角色名"), (3, "称号"))
+
+
+def _override_sources(rows, table):
+    """Client uses the first row that survives the awake-kind filter, in native order."""
+    offset = 1 if table == "leader_ability" else 3
+    entries, boundaries = [], {0}
+    for row in rows:
+        kind = row[offset] if len(row) > offset else ""
+        raw_level = row[offset + 1] if len(row) > offset + 1 else ""
+        level = int(raw_level) if raw_level.isdecimal() else 0
+        entries.append((row[0], kind, level))
+        if kind in {"1", "2"}:
+            boundaries.add(level)
+        if kind == "1":
+            boundaries.add(level + 1)
+    sources = []
+    for level in sorted(boundaries):
+        first = next((name for name, kind, threshold in entries
+                      if kind in {"", "0"} or kind == "1" and level == threshold
+                      or kind == "2" and level >= threshold), None)
+        key = "desc_override_" + first if first is not None else None
+        if not sources or key != sources[-1]["key"]:
+            # LeaderAbilityLogic filters using max(0, evolutionLevel - 1).
+            client_level = level + 1 if table == "leader_ability" and level > 0 else level
+            sources.append({"fromLevel": client_level, "key": key})
+    return sources
 
 
 def override_slots(character, leader, ability, custom, owners=None) -> list[dict]:
-    """Exact panel-override mapping (C5): the panel shows ``desc_override_<c0>`` for a slot whose
-    rows carry that c0 (the client looks the key up by the row's c0), when the key exists.
+    """Report slot rows and the possible client override source by awake level.
 
     ``main``: "all" when every row of an ability slot is main-limited (c1 ≠ true, wf_describe Ⓜ),
     "some" for a mix, "none" otherwise (leader skills are never main-limited).
@@ -77,7 +103,8 @@ def override_slots(character, leader, ability, custom, owners=None) -> list[dict
         slots.append({"label": label, "table": table, "slot": number, "key": key, "names": names,
                       "overrideKeys": keys, "existing": [k for k in keys if k in custom],
                       "main": "all" if rows and limited == len(rows) else "some" if limited else "none",
-                      "owners": sorted(owners.get(table, {}).get(key, ())), "rows": len(rows)})
+                      "owners": sorted(owners.get(table, {}).get(key, ())), "rows": len(rows),
+                      "overrideSources": _override_sources(rows, table)})
     return slots
 
 
@@ -194,6 +221,7 @@ def _project(document, text, slots=None):
             sync(2 + 2 * int(tier) + int(field[1:]), change["new"])
     for column, change in (text.get("character_text") or {}).items():
         sync(int(column), change["new"])
+    doc["title"] = doc["character_text"]["3"]
     return doc
 
 
@@ -258,7 +286,7 @@ def _server_compare(document):
     client = document["character_text"]
     result = []
     for column, label in ((4, "技能名 1 档"), (5, "技能文案 1 档"), (6, "技能名 2 档"), (7, "技能文案 2 档"),
-                          (8, "技能名 3 档"), (9, "技能文案 3 档"), (10, "队长名")):
+                          (8, "技能名 3 档"), (9, "技能文案 3 档"), (10, "队长名"), *IDENTITY_COLUMNS):
         client_value = client.get(str(column))
         server_value = rows[0][column] if isinstance(rows, list) and rows and len(rows[0]) > column else None
         if not client_value and not server_value:
@@ -284,13 +312,12 @@ def panel(document, *, owners, base_document=None, character=None, text=None, sl
     def add(surface, location, key, value, **extra):
         base_value = None
         if base_document is not None:
-            if surface in ("desc_override", "custom_ability_string"):
-                base_value = base_document[surface].get(key)
-            else:
-                tier, column = extra["tier"], extra["field"]
-                base_value = base_document["action_skill"].get(tier, {}).get(column)
+            base_value = document_value(base_document, surface, key, extra)
         own = _findings_for(location, key if surface in ("desc_override", "custom_ability_string") else None, findings)
-        rule_surface = "action_skill_name" if extra.get("field") == "c0" else surface
+        if location == "character_text.3":
+            own += _findings_for("title", None, findings)
+        rule_surface = ("action_skill_name" if extra.get("field") == "c0" else
+                        "title" if location == "character_text.3" else surface)
         rules = _field_rules(rule_surface, own) if surface != "custom_ability_string" else []
         slot = extra.pop("slotInfo", None)
         house = _house(rule_surface, value, own, slot)
@@ -304,9 +331,14 @@ def panel(document, *, owners, base_document=None, character=None, text=None, sl
                        "standardChecked": _standard_count(rule_surface) if surface != "custom_ability_string" else 0,
                        **({"main": slot["main"], "slotKey": slot["key"]} if slot else {}), **extra})
 
+    for column, label in IDENTITY_COLUMNS:
+        add("character_text", f"character_text.{column}", doc["character_id"],
+            doc["character_text"][str(column)], column=str(column), label=label)
     for tier, pair in sorted(doc["action_skill"].items()):
         for field in ("c0", "c1"):
-            add("action_skill", f"action_skill.{tier}.{field}", doc["skill_key"], pair[field], tier=tier, field=field)
+            mirror_column = 2 + 2 * int(tier) + int(field[1:])
+            add("action_skill", f"action_skill.{tier}.{field}", doc["skill_key"], pair[field], tier=tier,
+                field=field, clientMirror=doc["character_text"].get(str(mirror_column)))
     for key, value in doc["desc_override"].items():
         slot = slot_of(key, slots)
         add("desc_override", f"desc_override.{key}", key, value,
@@ -317,12 +349,17 @@ def panel(document, *, owners, base_document=None, character=None, text=None, sl
                and f.get("rule") not in {"text.server_effective", "text.standard.coverage"}
                and not any(f is g for field in fields for g in field["findings"])]
     leader = doc["character_text"].get("10")
-    present = set(doc["desc_override"])
+    overrides = doc["desc_override"]
+    leader_edited = "10" in (text or {}).get("character_text", {})
     return {"characterId": doc["character_id"], "skillKey": doc["skill_key"], "snapshot": document["snapshot_sha256"],
             "skillOwners": owners.get(doc["skill_key"], []),
-            "leaderName": {"characterText": leader, "character": character[18] if character else None},
+            "leaderName": {"characterText": leader, "character": leader if leader_edited else
+                           character[18] if character else None},
             "fields": fields, "general": general, "server": _server_compare(doc),
-            "slots": [{**s, "existing": [k for k in s["overrideKeys"] if k in present]} for s in slots],
+            "slots": [{**slot, "existing": [key for key in slot["overrideKeys"] if key in overrides],
+                       "overrideSources": [{**source, "value": overrides.get(source["key"])}
+                                           for source in slot["overrideSources"]]}
+                      for slot in slots],
             "houseRules": [{k: v for k, v in r.items() if k != "surfaces"} for r in HOUSE_RULES],
             "standard": {"version": rule_catalog()["version"], "name": rule_catalog()["standard"],
                          "scope": rule_catalog()["scope_note"],
@@ -332,6 +369,26 @@ def panel(document, *, owners, base_document=None, character=None, text=None, sl
 
 
 def document_value(document, surface, key, extra):
+    if surface == "character_text":
+        return document["character_text"].get(extra["column"])
     if surface in ("desc_override", "custom_ability_string"):
         return document[surface].get(key)
     return document["action_skill"].get(extra["tier"], {}).get(extra["field"])
+
+
+def state_panel(source, state, cid, *, text=None, light=False):
+    """Project the formal C06 state through the same TextTab read model."""
+    from .ability_engine import owner_index
+    from .ability_text import workspace_for
+    from .translation import annotate_panel
+
+    workspace = workspace_for(state)
+    document = workspace.read(cid)
+    character = state.character(cid)
+    ownership = {} if light else owner_index(state)
+    slots = override_slots(character, workspace.table(LEADER), workspace.table(ABILITY),
+                           workspace.table(CUSTOM), owners=ownership)
+    owners = {} if light else custom_owners(workspace, [*document["desc_override"], *document["custom_ability_string"]])
+    if not light:
+        owners[document["skill_key"]] = sorted(ownership["action_skill"].get(document["skill_key"], ()))
+    return annotate_panel(source, panel(document, owners=owners, character=character, text=text, slots=slots))

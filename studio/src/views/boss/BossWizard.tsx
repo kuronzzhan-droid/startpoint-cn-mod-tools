@@ -14,7 +14,42 @@ const DEFAULTS = { level: "100", hp: "1.5", atk: "1.3" };
 const NAME_BAD = new RegExp("[\\r\\n\\v\\f\\x1c\\x1d\\x1e\\x85\\u2028\\u2029\"'\\u201c\\u201d\\u2018\\u2019]|::");
 
 /** 新建共同决战：选模板来源 → 名称与难度 → 预检（含分配的 ID）→ 写入草稿。 */
-export function BossWizard({ source }: { source?: string }) {
+export function BossWizard({ source, stage }: { source?: string; stage?: boolean }) {
+  return stage ? <NewStage /> : <SharedWizard source={source} />;
+}
+
+function NewStage() {
+  const [writing, setWriting] = useState(false);
+  const [error, setError] = useState("");
+  async function create() {
+    setWriting(true);
+    setError("");
+    try {
+      const result = await boss.apply("new", { operation: "create_stage" });
+      location.hash = href({ work: "content", shop: "boss", quest: result.questId, tab: "encounter" });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setWriting(false);
+    }
+  }
+  return (
+    <section class="page boss-wizard">
+      <a class="back" href={href({ work: "content", shop: "boss" })}>← 全部副本</a>
+      <div class="page-head"><h1>新建副本</h1></div>
+      <section class="boss-block">
+        <header><h3>空白草稿</h3></header>
+        <p>创建后分配副本、场域、波次、Boss 和奖励身份。可在遭遇页选用原生波次作为起点。</p>
+        <button type="button" class="primary" disabled={writing} onClick={create}>
+          {writing ? "创建中……" : "创建空白草稿"}
+        </button>
+        {error ? <Notice kind="error">{error}</Notice> : null}
+      </section>
+    </section>
+  );
+}
+
+function SharedWizard({ source }: { source?: string }) {
   const [templates, setTemplates] = useState<BossTemplates | null>(null);
   const [options, setOptions] = useState<BossOptions | null>(null);
   const [error, setError] = useState<string | null>(null);

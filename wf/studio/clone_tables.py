@@ -160,8 +160,10 @@ def build_tables(source, spec):
 
 
 def server_entries(client, cid):
-    """Reuse the character flow's validated mana-board derivation and production mirror shape."""
-    import wf_character_flow as flow
+    """Project the five server mirror rows from the final client candidate."""
+    import wf_character_pack as pack
+
+    cid = str(cid)
     char = core.read_csv_lines(core.read_orderedmap_file_from_bytes(client[T.CHAR])[cid])[0]
     text = core.read_csv_lines(core.read_orderedmap_file_from_bytes(client[T.TEXT])[cid])[0]
     node_table = rows(client[T.MANA_NODE])[cid]
@@ -170,12 +172,24 @@ def server_entries(client, cid):
         nodes[board] = {}
         for raw in rows(blob).values():
             row, = core.read_csv_lines(zlib.decompress(raw).decode("utf-8"))
-            item_ids, counts = row[2].split(","), row[3].split(",")
+            item_ids = row[2].split(",") if row[2] else []
+            counts = row[3].split(",") if row[3] else []
+            label = f"mana_node/{cid}/{board}/{row[0]}"
             if len(item_ids) != len(counts):
-                raise DraftError("mana_node 材料数量与材料 ID 数量不同")
+                raise DraftError(f"{label} 材料数量与材料 ID 数量不同")
+            if row[0] in nodes[board] or len(set(item_ids)) != len(item_ids):
+                raise DraftError(f"{label} 节点或材料 ID 重复")
+            try:
+                items = dict(zip(item_ids, map(int, counts)))
+                mana_cost = int(row[4])
+            except ValueError as exc:
+                raise DraftError(f"{label} 材料或玛纳消耗需要整数") from exc
             nodes[board][row[0]] = {"field1": row[1], "field5": row[5], "field6": row[6],
-                "items": dict(zip(item_ids, map(int, counts))), "manaCost": int(row[4])}
-    return {"character.json": {cid: {"element": int(char[3]), "name": text[0], "rarity": int(char[2]), "skill_count": 6}},
+                                    "items": items, "manaCost": mana_cost}
+    # The server grants a second bond token when skill_count is above three.
+    skill_count = 6 if "2" in nodes else (2 if char[21] in ("", "(None)") else 3)
+    return {"character.json": {cid: {"element": int(char[3]), "name": text[0],
+                                       "rarity": int(char[2]), "skill_count": skill_count}},
             "cdndata/character.json": {cid: [char]}, "cdndata/character_text.json": {cid: [text]},
             "mana_node.json": {cid: nodes},
-            "mana_board.json": flow.character_pack.derive_server_mana_board(client[T.MANA_BOARD], [cid])}
+            "mana_board.json": pack.derive_server_mana_board(client[T.MANA_BOARD], [cid])}

@@ -2,6 +2,28 @@
 from copy import deepcopy
 
 from wf.rules.boss_terrain import concurrent_positions, terrain_checks
+from wf.boss.terrain_waves import validate_layout
+
+
+def test_stage_layout_requires_cooperative_coffins_and_native_exits():
+    import pytest
+
+    def wave(name, exit_types):
+        return {"type": "objectgroup", "name": name, "objects": [
+            {"type": "BOUNDS", "width": 180, "height": 320},
+            {"type": "CUSTOM_POSITION", "name": "boss"},
+            {"type": "WALL"}, {"type": "RETURN_LANE_GUIDE"},
+            *[{"type": kind} for kind in exit_types],
+        ]}
+
+    first, last = wave("0", ["GATE", "TRANSIT"]), wave("1", [])
+    tree = {"layers": [first, last]}
+    validate_layout(tree)
+    with pytest.raises(ValueError, match="wave 0 requires 9 cooperative COFFIN"):
+        validate_layout(tree, cooperative=True)
+    last["objects"].append({"type": "TRANSIT"})
+    with pytest.raises(ValueError, match="wave 1 requires 0 TRANSIT"):
+        validate_layout(tree)
 from wf.rules.boss_references import GENERAL, STATES
 
 

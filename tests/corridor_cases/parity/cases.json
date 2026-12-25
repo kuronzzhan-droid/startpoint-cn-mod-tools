@@ -1,0 +1,66 @@
+[
+  {"id": "solo-fixed-a0", "lane": "solo", "seed": 2654435761, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "0", "element_mode": "fixed", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-fixed-a1", "lane": "solo", "seed": 1013904226, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "1", "element_mode": "fixed", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-fixed-a2", "lane": "solo", "seed": 3668339987, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "2", "element_mode": "fixed", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-fixed-a3", "lane": "solo", "seed": 2027808452, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "3", "element_mode": "fixed", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-fixed-a4", "lane": "solo", "seed": 387276917, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "4", "element_mode": "fixed", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-all-a5", "lane": "solo", "seed": 3041712678, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "5", "element_mode": "all", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-all-a6", "lane": "solo", "seed": 1401181143, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "6", "element_mode": "all", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-all-a7", "lane": "solo", "seed": 4055616904, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "7", "element_mode": "all", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-all-a8", "lane": "solo", "seed": 2415085369, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "8", "element_mode": "all", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-all-a9", "lane": "solo", "seed": 774553834, "now_ms": 1764650000000, "steps": [
+    {"op": "gate_simulate_seed", "body": {"ascension": "9", "element_mode": "all", "max_steps": 32, "rollback": true}}
+  ]},
+  {"id": "solo-fixed-explicit", "lane": "solo", "seed": 2654435761, "now_ms": 1764650001000, "steps": [
+    {"op": "state"},
+    {"op": "start", "body": {"run_id": "rcl1-oracle-fixed", "player_id": 1, "ascension": "0", "element_mode": "fixed"}},
+    {"op": "choose_start", "body": {"element": 1, "revision": -1, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"]}, "expect_error": "STALE_REVISION"},
+    {"op": "choose_start", "body": {"element": 1, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"], "revision": 1}},
+    {"op": "choose_pack", "body": {"index": 0, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"], "revision": 2}},
+    {"op": "export_save"}
+  ]},
+  {"id": "solo-all-explicit", "lane": "solo", "seed": 1013904226, "now_ms": 1764650001000, "steps": [
+    {"op": "state"},
+    {"op": "start", "body": {"run_id": "rcl1-oracle-all", "player_id": 1, "ascension": "0", "element_mode": "all"}},
+    {"op": "choose_start", "body": {"element": 0, "revision": -1, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"]}, "expect_error": "STALE_REVISION"},
+    {"op": "choose_start", "body": {"element": 0, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"], "revision": 1}},
+    {"op": "choose_pack", "body": {"index": 0, "client_capabilities": ["all_element_mode_v1", "native_numeric_f64_v1"], "revision": 2}},
+    {"op": "export_save"}
+  ]},
+  {"id": "room-two-fixed", "lane": "room", "seed": 2654435761, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "two", "index": 0, "element_mode": "fixed"}}
+  ]},
+  {"id": "room-three-fixed", "lane": "room", "seed": 1013904226, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "three", "index": 1, "element_mode": "fixed"}}
+  ]},
+  {"id": "room-drop-rejoin-fixed", "lane": "room", "seed": 3668339987, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "drop-rejoin", "index": 2, "element_mode": "fixed", "long": false}}
+  ]},
+  {"id": "room-two-all", "lane": "room", "seed": 2027808452, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "two", "index": 3, "element_mode": "all"}}
+  ]},
+  {"id": "room-three-all", "lane": "room", "seed": 387276917, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "three", "index": 4, "element_mode": "all", "long": false}}
+  ]},
+  {"id": "room-drop-rejoin-all", "lane": "room", "seed": 3041712678, "now_ms": 1764650000000, "steps": [
+    {"op": "room_gate", "body": {"scenario": "drop-rejoin", "index": 5, "element_mode": "all", "long": false}}
+  ]}
+]

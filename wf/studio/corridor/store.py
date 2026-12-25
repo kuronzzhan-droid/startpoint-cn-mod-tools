@@ -66,14 +66,19 @@ class CorridorStore:
     def save(self, workspace: dict, expected_revision: int | None, action: str, detail=None) -> dict:
         """Write a new revision; ``expected_revision`` None only for the very first import."""
         with self.lock:
-            current = jsonio.read_json(self.workspace_path)["revision"] if self.exists() else None
-            if current != expected_revision:
-                raise ConflictError(f"工作区已被改动（当前 revision {current}，请求基于 {expected_revision}），请刷新后重做")
+            current = self.check_revision(expected_revision)
             workspace["revision"] = (current or 0) + 1
             jsonio.atomic_write(self.workspace_path, dump(workspace))
             self.audit({"action": action, "revision_before": current, "revision_after": workspace["revision"],
                         "detail": detail})
             return workspace
+
+    def check_revision(self, expected_revision: int | None) -> int | None:
+        with self.lock:
+            current = self.load()["revision"] if self.exists() else None
+            if current != expected_revision:
+                raise ConflictError(f"工作区已被改动（当前 revision {current}，请求基于 {expected_revision}），请刷新后重做")
+            return current
 
     def base_raw(self) -> dict[str, bytes]:
         if not self.base_dir.is_dir():

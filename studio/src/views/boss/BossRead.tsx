@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "preact/hooks";
+import { BossTarget, enemyTargetKey, isBossTarget } from "./devrunTargets";
 import { ComponentChildren } from "preact";
 import { BossCitation, BossDoc, BossEnemy, BossRecord } from "../../bossApi";
 import { href } from "../../router";
@@ -42,12 +44,16 @@ export function ElementName({ value }: { value: string | null | undefined }) {
 }
 
 /** 入口 / 关卡数值 / 场地与波次 / 敌人 —— the read model of one encounter. */
-export function BossEncounter({ doc }: { doc: BossDoc }) {
+export function BossEncounter({ doc, target }: { doc: BossDoc; target?: BossTarget }) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    root.current?.querySelector(".devrun-highlight")?.scrollIntoView({ block: "nearest" });
+  }, [target]);
   const { quest } = doc;
   const f = quest.fields;
   const scoped = doc.content_scope?.combat_content === false;
   return (
-    <div class="boss-read">
+    <div class="boss-read" ref={root}>
       {scoped ? (
         <Notice kind="warn">下面的场地和敌人是<strong>入口自身</strong>的配置，不是实际战斗内容（{doc.content_scope?.label}）。实际战斗见上方「路由指向的隐藏关」。</Notice>
       ) : null}
@@ -87,7 +93,7 @@ export function BossEncounter({ doc }: { doc: BossDoc }) {
             <thead><tr><th>波次</th><th>复活位</th><th>命名站位</th></tr></thead>
             <tbody>
               {doc.terrain.waves.map((w, i) => (
-                <tr>
+                <tr class={isBossTarget(target, "wave", String(i)) ? "devrun-highlight" : ""}>
                   <td>第 {i + 1} 波 <span class="small muted mono">层 {w.name}</span></td>
                   <td class={w.coffin_count >= 9 ? "" : "warn-text"}>{w.coffin_count}{w.coffin_count >= 9 ? "" : "（协力需 9）"}</td>
                   <td class="mono small">{w.position_names.length ? w.position_names.join("、") : <span class="muted">无</span>}</td>
@@ -99,7 +105,7 @@ export function BossEncounter({ doc }: { doc: BossDoc }) {
       </Section>
       <Section title={`敌人（${doc.enemies.length}）`} src={doc.zone.rows[0]?.source}
         tip="zone 槽位里的 boss 与杂兵；等级档 = 客户端按原生键顺序选出的第一个 ≥ 任务等级的档位">
-        <EnemyTable enemies={doc.enemies} />
+        <EnemyTable enemies={doc.enemies} target={target} />
       </Section>
     </div>
   );
@@ -168,7 +174,7 @@ function enemyName(e: BossEnemy): string {
 
 const MODE_TEXT: Record<string, string> = { single: "单人", multi: "协力", both: "通用" };
 
-function EnemyTable({ enemies }: { enemies: BossEnemy[] }) {
+function EnemyTable({ enemies, target }: { enemies: BossEnemy[]; target?: BossTarget }) {
   if (!enemies.length) return <p class="muted small">zone 里没有敌人槽位。</p>;
   return (
     <div class="table-scroll">
@@ -179,7 +185,7 @@ function EnemyTable({ enemies }: { enemies: BossEnemy[] }) {
             const general = e.table?.endsWith("general_boss.orderedmap");
             const elementIndex = general && /^\d+$/.test(e.element ?? "") ? Number(e.element) : -1;
             return (
-              <tr class={e.missing ? "missing" : ""}>
+              <tr class={isBossTarget(target, "enemy", e.wave, enemyTargetKey(e)) ? "devrun-highlight" : e.missing ? "missing" : ""}>
                 <td>{Number(e.wave) + 1}</td>
                 <td class="nowrap">{MODE_TEXT[e.mode] ?? e.mode} {e.slot}</td>
                 <td>{e.kind === "boss" ? "boss" : "杂兵"}</td>

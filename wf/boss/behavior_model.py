@@ -15,7 +15,9 @@ from .behavior_wire import (
 )
 from .esdl import decode_esdl
 
-STATES = 'master/battle/boss/general_boss_state.orderedmap'
+from .behavior_identity import STATES
+
+STANDARD_EDITS = ('TimeElapsed.Frame', 'HitCountCheck.constant', 'DamageCheck.percentage')
 
 
 def tree_info(tree):
@@ -153,7 +155,8 @@ def standard_model(view, enemy, graph):
     logical = logical if logical.endswith('.esdl.amf3.deflate') else logical + '.esdl.amf3.deflate'
     raw = CandidateView(view).raw(logical)
     if raw is None:
-        return {'kind': 'standard', 'logical': logical, 'missing': True, 'states': []}
+        return {'kind': 'standard', 'logical': logical, 'missing': True, 'states': [],
+                'supported_edits': STANDARD_EDITS}
     tree = decode_esdl(raw)['tree']; timeline = marker(view, tree.get('marker'))
     sequences = {seq['name']: seq for seq in timeline.get('sequences', [])}
     animations, states = tree.get('animations', []), []
@@ -180,7 +183,7 @@ def standard_model(view, enemy, graph):
                            'actions': actions, **graph.summary(roots)})
     return {'kind': 'standard', 'logical': logical, 'decoded': tree, 'states': states,
             'marker': tree.get('marker'), 'marker_missing': timeline.get('missing', False),
-            'slots': [], 'slot_edit_supported': False}
+            'slots': [], 'slot_edit_supported': False, 'supported_edits': STANDARD_EDITS}
 
 
 def _display(value):

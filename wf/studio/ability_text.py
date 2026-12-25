@@ -48,7 +48,8 @@ def load_mirrors(state, server_dir=None, *, server_text=None, server_rank=None):
         return
     paths = (server_text, server_rank)
     if server_dir is not None:
-        paths = tuple(Path(server_dir) / target for target in SERVER_TARGETS)
+        from .skill_template_text import mirror_location
+        paths = tuple(Path(server_dir) / mirror_location(server_dir, target) for target in SERVER_TARGETS)
     if any(path is None for path in paths):
         raise ValueError("文本修改需要显式指定两份服务端镜像（server_dir 或 server_text/server_rank）")
     paths = tuple(Path(path) for path in paths)
@@ -66,11 +67,67 @@ def load_mirrors(state, server_dir=None, *, server_text=None, server_rank=None):
         seed_text_mirror(state)
 
 
+def seed_character_mirrors(state, cid, *, server_dir, rank_text):
+    """Project a new row, respecting the sparse rank layer and preserving old JSON keys."""
+    from wf.boss.edit_state import merge_keys
+    from wf.text.model import cells
+
+    root = Path(server_dir)
+    assets = root / "assets" if (root / "assets").is_dir() else root
+    primary, rank = (assets / Path(target).relative_to("assets") for target in SERVER_TARGETS)
+    load_mirrors(state, server_text=primary, server_rank=rank)
+    row = cells(state.table(CHARACTER_TEXT)[cid])
+    if len(row) <= 10:
+        raise ValueError(f"character_text/{cid}: missing leader name c10")
+    for target in SERVER_TARGETS:
+        if cid in perf.mirror(state.server_original[target], shared=True):
+            raise ValueError(f"{target}/{cid}: new character text key is occupied")
+    for target in SERVER_TARGETS if rank_text else SERVER_TARGETS[:1]:
+        state.servers[target] = merge_keys(state.servers[target], {cid: [row]})
+    return row
+
+
+def apply_character_text(state, cid, sections, *, references, private_names, owned):
+    """Create asserted private strings, then run the normal owner and text rules."""
+    from wf.text.model import CUSTOM, replace_cells
+
+    edits = copy.deepcopy(sections)
+    custom = state.table(CUSTOM)
+    added = {}
+    for key, pair in edits.get("custom_ability_string", {}).items():
+        if key not in references:
+            raise ValueError(f"custom_ability_string/{key}: missing private ability reference")
+        if pair["old"] is None:
+            if key in custom:
+                raise ValueError(f"custom_ability_string/{key}: new string key is occupied")
+            if not pair["new"].strip():
+                raise ValueError(f"custom_ability_string/{key}: new text is empty")
+            added[key] = replace_cells("", [""])
+            pair["old"] = ""
+        elif key not in owned:
+            raise ValueError(f"custom_ability_string/{key}: only draft-owned strings may be edited")
+    overrides = {"desc_override_" + name for name in private_names}
+    for key, pair in edits.get("desc_override", {}).items():
+        if key not in overrides:
+            raise ValueError(f"desc_override/{key}: requires a private row c0")
+        if pair["old"] is not None and key not in owned:
+            raise ValueError(f"desc_override/{key}: only draft-owned strings may be edited")
+    if added:
+        state.write_table(CUSTOM, {**custom, **added})
+    before = len(state.changes)
+    apply_text(state, cid, edits)
+    for change in state.changes[before:]:
+        if change.get("surface") == "custom_ability_string" and change["key"] in added:
+            change.update(old=None, created=True)
+    owned.update(added)
+    owned.update(key for key, pair in edits.get("desc_override", {}).items() if pair["old"] is None)
+
+
 def workspace_for(state):
     """Read-only wf text workspace of the state (cached table parses and mirror documents)."""
     workspace = _ReadWorkspace(state)
-    workspace.server_raws = dict(state.servers)
-    workspace.server_docs = {key: perf.mirror(value, shared=True) for key, value in state.servers.items()}
+    workspace.server_raws = {**state.server_original, **state.servers}
+    workspace.server_docs = {key: perf.mirror(value, shared=True) for key, value in workspace.server_raws.items()}
     workspace.server_raw = workspace.server_raws.get(SERVER_TARGETS[0])
     workspace.server = workspace.server_docs.get(SERVER_TARGETS[0])
     return workspace

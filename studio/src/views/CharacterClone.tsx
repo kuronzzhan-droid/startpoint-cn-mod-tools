@@ -158,6 +158,7 @@ export function CharacterCloneWizard({ source }: { source?: string }) {
           <p class="muted">新 ID 的标准角色草稿：表行、玛纳板、语音字幕与 37 项资产引用来自母本；机制（技能 DSL、队长技、能力）复用母本，之后在角色页替换立绘、像素和语音。</p>
         </div>
       </div>
+      <p class="small"><a href={href({ work: "content", shop: "characters", create: true })}>新建角色</a></p>
       {error ? <Notice kind="error">角色列表读取失败：{error}</Notice> : null}
       {result ? <CloneDone result={result} /> : (
         <section class="boss-block clone-wizard">

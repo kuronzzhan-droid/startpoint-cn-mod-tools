@@ -25,6 +25,9 @@ ZONE = "master/battle/zone.orderedmap"
 GENERAL_BOSS = "master/battle/boss/general_boss.orderedmap"
 STANDARD_BOSS = "master/battle/boss/standard_boss.orderedmap"
 GENERAL_ZAKO = "master/battle/zako/general_zako.orderedmap"
+ZAKO_LEVEL = "master/battle/zako/zako_level.orderedmap"
+ZAKO_STATES = "master/battle/zako/general_zako_state.orderedmap"
+ZAKO_VARIABLES = "master/battle/zako/general_zako_variable.orderedmap"
 BOSS_LEVEL = "master/battle/boss/boss_level.orderedmap"
 SCORE_REWARD = "master/reward/score_reward.orderedmap"
 RARE_SCORE_REWARD = "master/reward/rare_score_reward.orderedmap"
@@ -33,6 +36,19 @@ SHOP_CATEGORY = "master/shop/boss_coin_shop_category.orderedmap"
 EQUIPMENT = "master/item/equipment.orderedmap"
 BOTH_GROUP = "master/quest/both_boss/both_boss_group.orderedmap"
 BOTH_MAP = "master/quest/both_boss/both_boss_map.orderedmap"
+
+# Native ZoneValues pairs. The wave index lives in the ordered-map key.
+BOSS_SLOT_OFFSETS = {"single": 23, "multi": 25}
+BOSS_SLOT_COUNT = 3
+ZAKO_SLOT_COUNT = 10
+
+
+def zone_slot_column(mode, slot):
+    if mode == "both" and type(slot) is int and 1 <= slot <= ZAKO_SLOT_COUNT:
+        return 2 + (slot - 1) * 2
+    if mode in BOSS_SLOT_OFFSETS and type(slot) is int and 1 <= slot <= BOSS_SLOT_COUNT:
+        return BOSS_SLOT_OFFSETS[mode] + (slot - 1) * 4
+    raise ValueError(f"invalid zone slot: {mode}/{slot}")
 
 QUEST_COLUMNS = {
     "boss_battle": {"name": 2, "start_time": 5, "end_time": 6,

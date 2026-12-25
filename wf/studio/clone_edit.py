@@ -41,16 +41,23 @@ def pending_text(variant, final, code):
     return pending
 
 
-def refreshed_clone(source, store, draft, client):
+def refreshed_clone(source, store, draft, state):
     from copy import deepcopy
     from .character_clone import clone_change, overlay_source
+    from wf.text.model import ACTION_SKILL, CUSTOM
     original = clone_change(draft)
     if not original or not original["params"].get("variant"):
         return None
     change = deepcopy(original)
     variant = change["params"]["variant"]
     variant.setdefault("requirements", deepcopy(variant["manual"]))
-    final = overlay_source(edit_source(source, store, draft), {("common", k): v for k, v in client.items()})
+    members = {}
+    for logical in (ACTION_SKILL, CUSTOM):
+        try:
+            members["common", logical] = state.read_raw(logical)[0]
+        except FileNotFoundError:
+            continue
+    final = overlay_source(edit_source(source, store, draft), members)
     variant["manual"] = pending_text(variant, final, draft["code"])
     change["checks"] = [c for c in change["checks"] if c["code"] not in {"variant.manual", "variant.incomplete"}]
     if variant["manual"]:

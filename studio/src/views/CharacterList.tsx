@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
+import { characterAuthoring } from "../characterAuthoringApi";
 import { api, CharacterSummary } from "../api";
 import { href } from "../router";
 import { Avatar, ElementBadge, OriginBadge, Rarity } from "./common";
 import { useClientProfile } from "../clientProfile";
 import { neededProfiles, useCharacterCompat } from "./ClientProfile";
+import "./boss/boss.css";
 
 const ORIGINS: { id: string; label: string }[] = [
   { id: "all", label: "全部" },
@@ -29,6 +31,8 @@ function remember(key: string, value: string) {
 }
 
 export function CharacterList() {
+  const [formal, setFormal] = useState<Awaited<ReturnType<typeof characterAuthoring.list>>["drafts"]>([]);
+  const [draftError, setDraftError] = useState("");
   const [items, setItems] = useState<CharacterSummary[] | null>(null);
   const [version, setVersion] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +55,7 @@ export function CharacterList() {
   const needLabel = profile.label(Object.values(needs)[0]?.[0] ?? (profile.profiles?.profiles.find((p) => !p.default)?.id));
 
   useEffect(() => {
+    characterAuthoring.list().then((data) => setFormal(data.drafts.filter((d) => !!d.characterCreate)), (e: Error) => setDraftError(e.message));
     api.characters().then((data) => { setItems(data.characters); setVersion(data.version); }, (e: Error) => setError(e.message));
   }, []);
   useEffect(() => remember("studio.q", query), [query]);
@@ -81,12 +86,23 @@ export function CharacterList() {
       <div class="page-head">
         <div>
           <h1>找到要修改的角色</h1>
-          <p class="muted">按角色名、称号、ID 或代码名搜索。打开角色只是查看，本版不会写入任何数据。</p>
+          <p class="muted">按角色名、称号、ID 或代码名搜索。打开角色可查看；新建和修改只写草稿，导出前不改游戏数据。</p>
         </div>
-        <a class="header-btn" href={href({ work: "content", shop: "characters", balance: true })}>平衡表导入</a>
-        <a class="header-btn primary-link" href={href({ work: "content", shop: "characters", clone: true })}
-          title="新 ID 的正式角色草稿：表行与资产引用来自母本">＋ 从母本克隆新角色</a>
+        <div class="header-actions">
+          <a class="header-btn" href={href({ work: "content", shop: "characters", balance: true })}>平衡表导入</a>
+          <a class="header-btn" href={href({ work: "content", shop: "characters", clone: true })}>从母本克隆新角色</a>
+          <a class="header-btn primary-link" href={href({ work: "content", shop: "characters", create: true })}>＋ 新建角色</a>
+        </div>
       </div>
+      {draftError ? <p class="small error-text">角色草稿读取失败：{draftError}</p> : null}
+      {formal.length ? <details class="ability authoring-draft-list">
+        <summary>正式角色草稿 <span class="count">{formal.length}</span></summary>
+        <ul>{formal.map((item) => <li key={item.characterId}>
+          <a href={href({ work: "content", shop: "characters", create: true, id: item.characterId })}>
+            {item.code} · {item.characterId}
+          </a>
+        </li>)}</ul>
+      </details> : null}
       <div class="search-row">
         <input
           class="search"

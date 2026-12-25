@@ -33,7 +33,7 @@ function merged(checks: QuestResult[]): (QuestResult & { quests: string[] })[] {
 }
 
 /** Five-state boss rule results, blocking first; long evidence folds into 「技术细节」. */
-export function BossRuleList({ checks, compact }: { checks: RuleResult[]; compact?: boolean }) {
+export function BossRuleList({ checks, compact, onLocate }: { checks: RuleResult[]; compact?: boolean; onLocate?: (check: RuleResult) => boolean }) {
   // The request summary (boss.inputs) repeats the blocking rules; show it only when nothing else explains.
   const rules = checks.filter((c) => c.rule !== "boss.inputs");
   const summary = checks.find((c) => c.rule === "boss.inputs");
@@ -57,7 +57,9 @@ export function BossRuleList({ checks, compact }: { checks: RuleResult[]; compac
                 <strong class="br-name">{RULE_LABEL[c.rule] ?? c.rule}</strong>
                 {multi && c.quests.length ? <span class="small muted">{questsLabel(c.quests)}</span> : null}
               </div>
-              <p class="br-msg">{c.message}</p>{c.location ? <p class="small mono">{c.location}</p> : null}
+              <p class="br-msg">{c.message}</p>
+              {c.blocking && c.rule !== "boss.inputs" && onLocate &&
+                <button class="link-like" type="button" onClick={() => onLocate(c)}>定位引用</button>}{c.location ? <p class="small mono">{c.location}</p> : null}
               <MultiplayerDetails check={c} />
               {extra.issues?.length ? (
                 <ul class="br-issues">{extra.issues.map((i) => <li>{i}</li>)}</ul>
@@ -86,9 +88,9 @@ function plainSummary(message: string): string {
 }
 
 /** Right-hand column: what the checks are about and their results. */
-export function ChecksPanel({ title, checks, state, note, children }: {
+export function ChecksPanel({ title, checks, state, note, children, onLocate }: {
   title: string; checks: RuleResult[] | null; state?: "running" | "stale" | "idle"; note?: string;
-  children?: ComponentChildren;
+  children?: ComponentChildren; onLocate?: (check: RuleResult) => boolean;
 }) {
   const blocking = (checks ?? []).filter((c) => c.blocking && c.rule !== "boss.inputs").length
     || (checks ?? []).filter((c) => c.blocking).length;
@@ -105,7 +107,7 @@ export function ChecksPanel({ title, checks, state, note, children }: {
           <p class={"small " + (blocking ? "error-text" : "state-ok")}>
             {blocking ? `${blocking} 项阻断：不能写入草稿` : "没有阻断项"}
           </p>
-          <BossRuleList checks={checks} compact />
+          <BossRuleList checks={checks} compact onLocate={onLocate} />
         </>
       ) : !state || state === "idle" ? <p class="small muted">{note ?? "未执行：还没有改动。"}</p> : null}
       {children}

@@ -54,7 +54,7 @@ class StudioApp:
     """Request handlers bound to one :class:`StudioSource`."""
 
     def __init__(self, source: StudioSource, *, drafts=None, server_dir=None, default_provides=None,
-                 screenshot_dirs=None):
+                 screenshot_dirs=None, corridor_battle=None):
         from .device_result import Screenshots, configured_screenshot_dirs
         self.source = source
         self.server_dir = server_dir
@@ -158,8 +158,11 @@ class StudioApp:
         self.skill_templates = SkillTemplateRoutes(self, server_dir)
         self.routes.extend(self.skill_templates.routes())
         from .corridor.routes import CorridorRoutes
-        self.corridor = CorridorRoutes(self)
+        self.corridor = CorridorRoutes(self, battle=corridor_battle)
         self.routes.extend(self.corridor.routes())
+        from .devrun_routes import DevRunRoutes
+        self.devrun = DevRunRoutes(self)
+        self.routes.extend(self.devrun.routes())
 
     # -- dispatch -------------------------------------------------------
     def dispatch(self, method: str, path: str, query: dict[str, list[str]], body=None) -> Response | None:
@@ -266,9 +269,14 @@ class StudioApp:
         return json_response({"version": self.source.version, "count": len(items), "characters": items})
 
     def character(self, query, cid: str) -> Response:
+        draft = self.ops.store.load(cid)
+        if draft and "characterAuthoring" in draft:
+            from .character_authoring import character_detail as formal_detail
+
+            return self.character_clones._authoring_response(lambda: formal_detail(
+                self.source, self.ops.store, draft, server_dir=self.server_dir))
         source, _, _ = self.character_context(cid)
         base_source = source
-        draft = self.ops.store.load(cid)
         if draft and any(c["kind"] in {"ability_edit", "skill_template"} for c in draft["changes"]):
             state, _, _, _ = self.abilities.editor()._base(cid)
             source = StudioSource(state.clone())
@@ -408,6 +416,11 @@ class StudioApp:
         return json_response(self.ops.revert(cid, change))
 
     def save(self, query, body, cid: str) -> Response:
+        draft = self.ops.store.load(cid)
+        if draft and "characterAuthoring" in draft:
+            if set(body) != {"expectedRevision"}:
+                raise DraftError("Formal character save requires expectedRevision")
+            return self.character_clones.create(query, {**body, "characterId": cid, "code": draft["code"]})
         return json_response(self.ops.save(cid))
 
     def patches(self, query) -> Response:
@@ -519,6 +532,13 @@ def make_handler(app: StudioApp, static_root: Path, guard: WriteGuard):
 def serve(app: StudioApp, *, host: str = "127.0.0.1", port: int = 8790, static_root: Path = DEFAULT_STATIC,
           guard: WriteGuard | None = None, extra_origins=()):
     guard = guard or WriteGuard(port, extra_origins=extra_origins)
-    server = ThreadingHTTPServer((host, port), make_handler(app, static_root, guard))
+    class StudioServer(ThreadingHTTPServer):
+        def server_close(self):
+            super().server_close()
+            devrun = getattr(app, "devrun", None)
+            if devrun is not None:
+                devrun.service.close()
+
+    server = StudioServer((host, port), make_handler(app, static_root, guard))
     server.guard = guard
     return server

@@ -1,0 +1,125 @@
+{
+  "seeds": [
+    "s11-fixed-01",
+    "s11-fixed-02",
+    "s11-fixed-03"
+  ],
+  "party": {
+    "characters": [
+      {
+        "id": 111001,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      },
+      {
+        "id": 111002,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      },
+      {
+        "id": 111003,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      }
+    ],
+    "unison_characters": [
+      {
+        "id": 111004,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      },
+      {
+        "id": 111005,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      },
+      {
+        "id": 111006,
+        "level": 100,
+        "evolution_level": 1,
+        "over_limit_step": 4,
+        "mana_node_ids": "all",
+        "awake": true
+      }
+    ],
+    "equipments": [
+      {
+        "id": 1010001,
+        "level": 5,
+        "enhancement": 0
+      },
+      {
+        "id": 1060001,
+        "level": 5,
+        "enhancement": 0
+      },
+      {
+        "id": 1080001,
+        "level": 5,
+        "enhancement": 0
+      }
+    ],
+    "ability_soul_ids": [
+      1010001,
+      1060001,
+      1080001
+    ]
+  },
+  "practice": {
+    "category": 15,
+    "encounter": {
+      "sourceFieldData": "mod_five_boss_var_s2_pf_a",
+      "level": 10,
+      "recommendedElement": 2,
+      "slots": [
+        {
+          "wave": "1",
+          "mode": "single",
+          "slot": 1,
+          "code": "spirit_beast_water"
+        },
+        {
+          "wave": "1",
+          "mode": "single",
+          "slot": 2,
+          "code": null
+        }
+      ]
+    },
+    "entry": {
+      "folderId": "92",
+      "sourceQuestId": "1",
+      "name": "S11 Practice"
+    },
+    "phaseBoss": "spirit_beast_water"
+  },
+  "advent": {
+    "category": 7,
+    "questId": "200021010",
+    "encounter": {
+      "sourceFieldData": "main_1_8_2",
+      "level": 10,
+      "recommendedElement": 2
+    },
+    "entry": {
+      "eventId": "200021",
+      "sourceTier": "9",
+      "name": "S11 Advent"
+    }
+  }
+}

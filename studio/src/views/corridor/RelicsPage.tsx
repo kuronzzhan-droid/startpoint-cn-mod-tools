@@ -2,6 +2,8 @@ import { useEffect, useState } from "preact/hooks";
 import { corridor, Json, RelicEntry, Tombstone } from "../../corridorApi";
 import { Notice } from "../common";
 import { FindingList, RelicEffectsEditor, Tag, useCorridor } from "./widgets";
+import { Sr006Page } from "./Sr006Page";
+import { getSr006, type SrCatalog } from "./sr006Api";
 
 interface Draft { rarity: string; name: string; desc: string; name_en: string; desc_en: string; effects: Record<string, Json>[];
   policy: Record<string, Json> }
@@ -12,6 +14,29 @@ function draftOf(r: RelicEntry): Draft {
 }
 
 export function RelicsPage({ id }: { id?: string }) {
+  const { status } = useCorridor();
+  return status?.workspace?.source.rule_target ? <LockedRelicsPage id={id} /> : <LegacyRelicsPage id={id} />;
+}
+
+function LockedRelicsPage({ id }: { id?: string }) {
+  const { tick } = useCorridor();
+  const [data, setData] = useState<SrCatalog | false | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    getSr006().then((result) => {
+      if (!active) return;
+      setData(result.available ? result : false);
+      setError("");
+    }, (err: Error) => { if (active) setError(err.message); });
+    return () => { active = false; };
+  }, [tick]);
+  if (error) return <Notice kind="error">{error}</Notice>;
+  if (data === false) return <LegacyRelicsPage id={id} />;
+  return data ? <Sr006Page data={data} id={id} /> : <div class="loading">读取 SR-006 目录…</div>;
+}
+
+function LegacyRelicsPage({ id }: { id?: string }) {
   const { run, tick, registry, setError } = useCorridor();
   const [data, setData] = useState<{ relics: RelicEntry[]; tombstones: Tombstone[] } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);

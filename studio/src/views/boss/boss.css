@@ -197,3 +197,4 @@
 .terrain-grid.stacked .terrain-side { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; align-items: start; }
 .terrain-empty { width: 281px; height: 499px; }
 .boss-table button.link.danger { color: var(--danger); }
+.stage-wave-list { list-style: none; padding: 0; margin: 6px 0; }

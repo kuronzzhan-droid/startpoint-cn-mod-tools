@@ -86,7 +86,10 @@ export function BossOverview() {
           <h1>BOSS工坊</h1>
           <p class="muted">按模式找到副本。打开只是查看；改等级、倍率、属性、BGM、场景会写进本地草稿，生成后才是测试补丁。</p>
         </div>
-        <a class="header-btn primary-link" href={href({ work: "content", shop: "boss", wizard: true })}>＋ 新建共同决战</a>
+        <div class="header-actions">
+          <a class="header-btn primary-link" href={questLink("new-stage")}>＋ 新建副本</a>
+          <a class="header-btn" href={href({ work: "content", shop: "boss", wizard: true })}>＋ 新建共同决战</a>
+        </div>
       </div>
       <div class="search-row">
         <a class="header-btn" href={questLink("scene-spec")}>场景 BOSS · 规格</a>
@@ -126,7 +129,7 @@ export function BossOverview() {
 
       {newDrafts.length && (mode === "all" || mode === "shared") ? (
         <section class="boss-section">
-          <h2>新建中的共同决战 <span class="count">{newDrafts.length}</span></h2>
+          <h2>新建中的副本 <span class="count">{newDrafts.length}</span></h2>
           <p class="small muted">只在本地草稿里，还没进任何补丁；生成交付后也不会自动上测试服。</p>
           <ul class="boss-grid" onKeyDown={moveFocus}>
             {newDrafts.map((d) => <li><NewDraftCard draft={d} /></li>)}
@@ -194,8 +197,8 @@ function NewDraftCard({ draft }: { draft: BossDraftSummary }) {
     <a class="boss-card draft" href={questLink(draft.characterId)}>
       <span class="boss-els"><ElementBadge element="新" /></span>
       <span class="boss-card-main">
-        <span class="boss-card-name">{draft.created?.name ?? "（未命名）"}</span>
-        <span class="small muted">模板来源 {draft.created?.sourceQuest ?? "—"}</span>
+        <span class="boss-card-name">{draft.characterId.startsWith("stage:") ? "副本 " + draft.characterId : draft.created?.name ?? "（未命名）"}</span>
+        {draft.created?.sourceQuest ? <span class="small muted">模板来源 {draft.created.sourceQuest}</span> : null}
       </span>
       <span class="boss-card-side">
         <span class={"src-pill src-draft"}>本地草稿</span>

@@ -13,5 +13,13 @@
     "store131": null,
     "runtimes": null,
     "studio_screenshots": null
+  },
+  "devrun": {
+    "wfcheck": null,
+    "repo": null,
+    "unity_tree": null,
+    "store_dir": null,
+    "player_exe": null,
+    "unity_gate": null
   }
 }

@@ -216,6 +216,13 @@ def test_shape_slv_array_cannot_contain_bare_numbers():
         clone_tree(root(box))
 
 
+def test_optional_effect_slv_rejects_nonfinite_bound_with_pointer():
+    tree = fixture()
+    tree[11][1][0][1][12] = ["Some", [{"min": 0, "max": float("inf")}]]
+    with pytest.raises(ValueError, match=r"/11/1/0/1/12/1/0/max.*有限"):
+        validate_tree(tree)
+
+
 def test_all_ability_level_and_variable_coefficient_bounds_scale_without_changing_bindings():
     node = attack()
     term = node[1][6][0]

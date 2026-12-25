@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 from wf.boss.identity import safe_id
 
-from .boss import BossEditor, BossDraftStore
+from .boss import BossEditor, BossDraftStore, stage_source
 from .boss_catalog import (draft_summary, enrich_listing, options, template_sources, terrain_preview,
                            weapon_icons)
 from .deliver_routes import DeliverRoutes, DELIVERIES
@@ -17,7 +18,7 @@ ICON_PATH = re.compile(r"^item/[A-Za-z0-9_./-]+$")
 
 class BossDeliveries(DeliverRoutes):
     kind = "boss"
-    name_pattern = re.compile(r"^(?:[0-9]{1,9}|(?:boss_battle|hard_multi|practice)_[0-9_]+)-[0-9.]+-to-[0-9.]+-[0-9]{8}-[0-9]{6}$")
+    name_pattern = re.compile(r"^(?:[0-9]{1,9}|(?:boss_battle|hard_multi|practice|stage)_[0-9_]+)-[0-9.]+-to-[0-9.]+-[0-9]{8}-[0-9]{6}$")
 
     def output_identity(self, cid):
         self.app.ops.store.directory(cid)
@@ -50,6 +51,14 @@ class BossRoutes:
                                 screenshots=getattr(app, "screenshots", None))
         self.deliveries = BossDeliveries(proxy, server_dir, root=DELIVERIES / "boss",
                                         default_provides=default_provides)
+
+    @contextmanager
+    def _editor(self, quest, operation=None):
+        if quest.startswith("stage:") or operation == "create_stage":
+            with stage_source(self.app.source) as source:
+                yield BossEditor(source, store=self.store, server_dir=self.editor.server_dir)
+        else:
+            yield self.editor
 
     def _read_only(self, build):
         from wf.boss.reader import BossReader
@@ -97,11 +106,13 @@ class BossRoutes:
 
     def show(self, query, quest):
         from .server import json_response
-        return json_response(self.editor.read(quest))
+        with self._editor(quest) as editor:
+            return json_response(editor.read(quest))
 
     def section(self, query, quest, section):
         from .server import json_response
-        return json_response(self.editor.inspect(quest, section))
+        with self._editor(quest) as editor:
+            return json_response(editor.inspect(quest, section))
 
     def timeline_summary(self, query, quest):
         from .server import json_response
@@ -142,18 +153,25 @@ class BossRoutes:
     def edit(self, query, body, quest="new"):
         from .server import json_response
         preview = (query.get("preview") or ["false"])[0] == "true"
-        result = self.editor.preview(quest, body) if preview else self.editor.apply(quest, body)
+        with self._editor(quest, body.get("operation")) as editor:
+            result = editor.preview(quest, body) if preview else editor.apply(quest, body)
         return json_response(result, 200 if result.get("ok", True) else 400)
 
     def save(self, query, body, quest):
         from .drafts import status
         from .server import json_response
-        return json_response({"status": status(self.store.save(quest))})
+        with self._editor(quest) as editor:
+            draft = editor.save(quest, body.get("expectedRevision"))
+        return json_response({"status": status(draft)})
 
     def revert(self, query, body, quest, change):
         from .drafts import status
         from .server import json_response
-        return json_response({"status": status(self.store.revert(quest, change))})
+        with self.store.write_transaction():
+            if quest.startswith("stage:"):
+                from .boss import _check_revision
+                _check_revision(self.store.load(quest), body.get("expectedRevision"))
+            return json_response({"status": status(self.store.revert(quest, change))})
 
     def routes(self):
         return [
@@ -167,7 +185,7 @@ class BossRoutes:
             ("GET", re.compile(r"^/api/boss/icon\.png$"), self.icon),
             *self.deliveries.routes(),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/timeline-summary$"), self.timeline_summary),
-            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline)$"), self.section),
+            ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)/(?P<section>terrain|shops|weapons|behavior|timeline|encounter|activity)$"), self.section),
             ("GET", re.compile(r"^/api/boss/(?P<quest>[^/]+)$"), self.show),
             ("POST", re.compile(r"^/api/boss/drafts$"), self.edit),
             ("POST", re.compile(r"^/api/boss/drafts/(?P<quest>[^/]+)$"), self.edit),

@@ -66,13 +66,14 @@ class OfficialEffects:
         return self.read_root("common", logical)
 
 
-def current_source(source, store, draft, *, server_dir=None):
+def current_source(source, store, draft, *, server_dir=None, server_text=None, server_rank=None):
     """Apply already-authorized clone/ability edits before the skill template."""
     from .summon import _effective, compile_summons, changes
     from .character_clone import overlay_source
-    effective = _effective(source, store, draft, server_dir)
+    effective = _effective(source, store, draft, server_dir, server_text=server_text, server_rank=server_rank)
     if changes(draft):
-        summons = compile_summons(source, store, draft, server_dir=server_dir)
+        summons = compile_summons(source, store, draft, server_dir=server_dir,
+                                  server_text=server_text, server_rank=server_rank)
         effective = overlay_source(effective, {("common", k): v for k, v in summons["client"].items()})
     return effective
 

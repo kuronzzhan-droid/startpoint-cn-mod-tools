@@ -48,8 +48,20 @@ def compile_runtime(workspace: dict, base: dict[str, bytes]) -> dict[str, bytes]
 
 
 def content_version(files: dict[str, bytes]) -> str:
-    lines = "".join(f"{name}\0{jsonio.sha256(files[name])}\n" for name in sorted(files) if name != MANIFEST_FILE)
+    return version_from_hashes({name: jsonio.sha256(raw) for name, raw in files.items()})
+
+
+def version_from_hashes(hashes: dict[str, str]) -> str:
+    lines = "".join(f"{name}\0{hashes[name]}\n" for name in sorted(hashes) if name != MANIFEST_FILE)
     return "sha256:" + jsonio.sha256(lines.encode("utf-8"))
+
+
+def export_unity(workspace, target, *, revision, validation, **options):
+    """Entry point for the P5 card adapter registered by C13."""
+    from .export_projection import export
+
+    return export(workspace, target, revision=revision, validation=validation, **options)
+
 
 
 def short(version: str) -> str:

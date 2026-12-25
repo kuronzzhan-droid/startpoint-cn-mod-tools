@@ -142,7 +142,8 @@ def preload_check(document, *, view=None, baseline=None, context=None):
     rule = "boss.element-preload"
     if baseline is None:
         return result(rule, "未执行", "缺少属性修改前快照，不能断言召唤物预载不受影响")
-    changed = recommended(document) != recommended(baseline) or _enemy_changed(document, baseline)
+    changed = ((context or {}).get("validateEnemyPreload") is True
+               or recommended(document) != recommended(baseline) or _enemy_changed(document, baseline))
     if not changed:
         return result(rule, "不适用", "推荐属性及已知敌人属性未变；编队限定属性不等于敌方属性")
     acknowledged = (context or {}).get("acknowledgePreload") is True

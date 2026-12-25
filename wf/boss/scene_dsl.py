@@ -42,7 +42,7 @@ def constructors(tree):
     return sorted(set(errors))
 
 
-def references(state, resources):
+def references(state, resources, *, check_constructors=True):
     errors, tables = [], {}
     def table(logical):
         if logical not in tables:
@@ -51,7 +51,8 @@ def references(state, resources):
     for logical, tree in resources.items():
         if not logical.endswith(".action.dsl.amf3.deflate"):
             continue
-        errors.extend(logical + ": " + issue for issue in constructors(tree))
+        if check_constructors:
+            errors.extend(logical + ": " + issue for issue in constructors(tree))
         for _, expression in walk(tree):
             if not (isinstance(expression, list) and len(expression) == 2 and expression[0] == "Command"
                     and isinstance(expression[1], list) and expression[1]):

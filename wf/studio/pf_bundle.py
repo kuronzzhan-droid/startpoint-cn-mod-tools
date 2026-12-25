@@ -47,3 +47,27 @@ class PfBundle:
                 return bundle.read(member)
             except KeyError:
                 return None
+
+
+class UnityPfBundle:
+    """Borrow a shared Unity base for PF CDN, bundled rows and DSL reads."""
+
+    def __init__(self, base, logical, inputs):
+        self.base = base
+        self.logical = logical
+        self.inputs = inputs
+
+    def read(self, logical):
+        asset = self.base.resolve(logical)
+        if asset is None:
+            return None
+        match = asset.match
+        self.inputs[f"unity:{logical}:{match.layer}:{match.key}"] = match.sha256
+        return asset.raw
+
+    def tables(self):
+        stem = self.logical.removesuffix(".orderedmap")
+        for suffix in ("_bundled", "_iosbundled", ""):
+            path = stem + suffix + ".orderedmap"
+            if (raw := self.read(path)) is not None:
+                yield path, raw, "unity-bundled" if suffix else "unity-cdn"

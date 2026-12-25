@@ -10,12 +10,14 @@ import pytest
 from wf.studio.deliver_media import compile_media, encode_png, encode_tree, png, tree
 from wf.studio.drafts import DraftError, DraftStore, schema_errors, sha256
 from wf.studio.pixel_generate import RECIPES, generate, ghostify, place, scaled_ends
-from wf.studio.pixel_workshop import analyze, family_paths, normalize_mapping, recolor, remap_family
+from wf.studio.pixel_import import remap_imported_family
+from wf.studio.pixel_precheck import precheck_new_character
+from wf.studio.pixel_workshop import UNIVERSAL_RANGES, analyze, family_paths, normalize_mapping, recolor, remap_family
 from wf.studio.pixel_workshop_ops import PixelWorkshop
 from wf.studio.pixels import build_family
 from wf_pixelart_vfx import frame_index, restore_frame
 
-from test_studio_deliver_media import CID, CODE, Source, changeset
+from test_studio_deliver_media import CID, CODE, Source, changeset, file_entry
 
 BASE_CID, BASE_CODE = "111007", "mother"
 BODY, CAPE, FIRE, OUTLINE = (161, 59, 59), (75, 33, 31), (252, 44, 43), (0, 0, 0)
@@ -293,3 +295,126 @@ def test_request_schemas_accept_and_reject():
     assert not schema_errors({"action": "walk_front", "bases": {"front": {"png": png_b64}}}, "pixelGenerateRequest")
     assert schema_errors({"action": "dance"}, "pixelGenerateRequest")
     assert schema_errors({"action": "walk_front", "bases": {"front": {}}}, "pixelGenerateRequest")
+
+
+def test_new_character_family_precheck_remaps_all_four_files():
+    files = family_files(BASE_CODE)
+    paths = family_paths(BASE_CODE, "pixelart")
+    raws = [files["common", path] for path in paths]
+    checked = remap_imported_family(raws, BASE_CODE, "new_char")
+    assert checked["targetCode"] == "new_char"
+    assert "character/new_char/" in tree(checked["stored"][2])["name"]
+    assert precheck_new_character("new_char", {"pixelart": raws})["ready"] is False
+
+
+def test_new_character_precheck_rejects_bad_code_and_incomplete_family():
+    with pytest.raises(DraftError, match="code"):
+        precheck_new_character("Bad Code", {"pixelart": [b"x"] * 4})
+    with pytest.raises(DraftError, match="四件不全"):
+        precheck_new_character("new_char", {"special": [b"x"]})
+
+
+def test_new_character_precheck_rejects_wrong_prefix_and_atlas_bounds():
+    paths = family_files(BASE_CODE)
+    raws = [paths["common", path] for path in family_paths(BASE_CODE, "pixelart")]
+    bad_frame = tree(raws[2])
+    bad_frame["name"] = "character/wrong/pixelart/pixelart"
+    with pytest.raises((DraftError, ValueError)):
+        remap_imported_family([raws[0], raws[1], encode_tree(bad_frame), raws[3]], BASE_CODE, "new_char")
+    bad_atlas = [{**item, "x": 999} for item in tree(raws[1])]
+    with pytest.raises((DraftError, ValueError)):
+        remap_imported_family([raws[0], encode_tree(bad_atlas), raws[2], raws[3]], BASE_CODE, "new_char")
+
+
+def complete_family(family, omitted=None):
+    files = family_files(BASE_CODE)
+    sheet, atlas, frame, timeline = [files["common", path] for path in family_paths(BASE_CODE, "pixelart")]
+    frame = tree(frame)
+    frame["name"] = f"character/{BASE_CODE}/pixelart/{family}"
+    template = tree(atlas)[2]
+    endpoints = []
+    sequences = []
+    for action, (begin, end) in UNIVERSAL_RANGES[family].items():
+        endpoints.append({**template, "n": f"{frame['name']}{end:04d}"})
+        if action != omitted:
+            sequences.append({"name": action, "kind": "once", "begin": begin, "end": end})
+    return [sheet, encode_tree(endpoints), encode_tree(frame),
+            encode_tree({**tree(timeline), "sequences": sequences})]
+
+
+@pytest.mark.parametrize("families", [("pixelart",), ("pixelart", "special")])
+def test_new_character_replays_complete_families(families, tmp_path):
+    from wf.studio.scratch import png_standard
+
+    source, store = Source(), DraftStore(tmp_path / "drafts")
+    inputs = {family: complete_family(family) for family in families}
+    checked = precheck_new_character(CODE, inputs)
+    assert checked["ready"]
+    changes = []
+    for item in checked["families"]:
+        family = item["family"]
+        files = [file_entry(source, store, path, png_standard(raw) if index == 0 else raw,
+                            root="common", encoding="png" if index == 0 else "amf3-deflate")
+                 for index, (path, raw) in enumerate(zip(family_paths(CODE, family), item["stored"]))]
+        changes.append({"kind": "pixel_family", "target": {"family": family}, "files": files,
+                        "params": {"mode": "import", "source": {"name": "fixture"}}})
+    draft = changeset(changes)
+    compiled = compile_media(source, store, draft)
+    assert compiled.members == compile_media(source, store, draft).members
+    assert len(compiled.members) == 4 * len(families)
+    for family, original in inputs.items():
+        sheet, atlas, frame, timeline = [compiled.members["common", path] for path in family_paths(CODE, family)]
+        assert timeline == original[3]
+        assert png(sheet).tobytes() == png(original[0]).tobytes()
+        assert tree(frame) == {**tree(original[2]), "name": f"character/{CODE}/pixelart/{family}"}
+        assert tree(atlas) == [{**entry, "n": entry["n"].replace(f"/{BASE_CODE}/", f"/{CODE}/", 1)}
+                               for entry in tree(original[1])]
+
+
+@pytest.mark.parametrize("missing", ["special_land", "special_pose"])
+def test_new_character_rejects_missing_special_slots(missing):
+    with pytest.raises(DraftError, match=missing):
+        precheck_new_character(CODE, {"pixelart": complete_family("pixelart"),
+                                      "special": complete_family("special", omitted=missing)})
+
+
+def test_new_character_rejects_family_mismatch():
+    with pytest.raises(DraftError, match="pixelart.*special"):
+        precheck_new_character(CODE, {"pixelart": complete_family("special")})
+
+
+@pytest.mark.parametrize("foreign_code", ["other", CODE])
+def test_new_character_rejects_foreign_atlas_entry(foreign_code):
+    sheet, atlas, frame, timeline = complete_family("pixelart")
+    entries = tree(atlas)
+    entries[0]["n"] = entries[0]["n"].replace(f"/{BASE_CODE}/", f"/{foreign_code}/", 1)
+    with pytest.raises(DraftError, match="atlas.*前缀"):
+        precheck_new_character(CODE, {"pixelart": [sheet, encode_tree(entries), frame, timeline]})
+
+
+def test_new_character_rejects_atlas_endpoint_order_that_changes_holds():
+    sheet, atlas, frame, timeline = complete_family("pixelart")
+    prefix = tree(frame)["name"]
+    entries = tree(atlas)
+    for entry in entries:
+        entry["n"] = prefix + str(int(entry["n"][len(prefix):]))
+    with pytest.raises(DraftError, match="atlas.*排序"):
+        precheck_new_character(CODE, {"pixelart": [sheet, encode_tree(entries), frame, timeline]})
+
+
+def test_new_character_reports_truncated_amf3():
+    import zlib
+
+    sheet, atlas, _, timeline = complete_family("pixelart")
+    compressor = zlib.compressobj(wbits=-15)
+    frame = compressor.compress(b"\x06") + compressor.flush()
+    with pytest.raises(DraftError, match="pixelart 四件解不开"):
+        precheck_new_character(CODE, {"pixelart": [sheet, atlas, frame, timeline]})
+
+
+@pytest.mark.parametrize(("field", "value"), [("x", None), ("y", "128"), ("scale", 0)])
+def test_new_character_rejects_invalid_frame_anchor_or_scale(field, value):
+    sheet, atlas, frame, timeline = complete_family("pixelart")
+    frame = encode_tree({**tree(frame), field: value})
+    with pytest.raises(DraftError, match=rf"frame\.{field}"):
+        precheck_new_character(CODE, {"pixelart": [sheet, atlas, frame, timeline]})

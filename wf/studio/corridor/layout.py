@@ -12,6 +12,7 @@ Relative values resolve against ``wf_root``. Nothing here creates files.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,10 +54,20 @@ TRIAL_PORTS = (18011, 18013)
 
 
 @dataclass(frozen=True)
+class RuleTarget:
+    """Explicit source lock, reviewed metadata and file resolver provided by the integrator."""
+
+    rules_lock: Path
+    metadata: Path
+    resolve_input: Callable[[str], Path]
+
+
+@dataclass(frozen=True)
 class CorridorConfig:
     data_dir: Path
     proto_server: Path
     store: Path
+    unity_lock: Path | None = None
 
     def source_path(self, spec: RuntimeFile) -> Path:
         return (self.proto_server if spec.origin == "proto" else self.data_dir) / spec.source
@@ -96,4 +107,4 @@ def load_config(default_store: Path) -> CorridorConfig | None:
         return (value if value.is_absolute() else root_path() / value).resolve()
 
     store = resolve("store", required=False) or default_store
-    return CorridorConfig(resolve("data_dir"), resolve("proto_server"), store)
+    return CorridorConfig(resolve("data_dir"), resolve("proto_server"), store, resolve("unity_lock", required=False))

@@ -16,10 +16,10 @@ export interface DraftSubject {
   deliveries: DeliveryApi;
 }
 
-export function characterSubject(cid: string): DraftSubject {
+export function characterSubject(cid: string, expectedRevision?: number): DraftSubject {
   return {
     id: cid, key: cid, deliveries,
-    get: () => drafts.get(cid), save: () => drafts.save(cid), revert: (change) => drafts.revert(cid, change),
+    get: () => drafts.get(cid), save: () => drafts.save(cid, expectedRevision), revert: (change) => drafts.revert(cid, change),
   };
 }
 

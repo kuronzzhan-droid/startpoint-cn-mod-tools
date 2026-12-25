@@ -113,11 +113,10 @@ def _general_parameters(state, row, request, owner, code, current_path=None):
     state.set_leaf(STATES, [target, *path], join(cells)); row[42] = target
 
 
-def _standard_parameters(state, row, request, owner):
+def edit_standard_parameters(document, request):
     if 'damageMultiplier' in request:
         raise ValueError('StandardBoss does not have GeneralBoss marker action slots')
-    path = row[1] if row[1].endswith('.esdl.amf3.deflate') else row[1] + '.esdl.amf3.deflate'
-    document = decode_esdl(state.raw(path)); tree = document['tree']
+    tree = document['tree']
     form = request.get('form', 0)
     if form >= len(tree['forms']):
         raise ValueError('unknown esdl form')
@@ -143,12 +142,18 @@ def _standard_parameters(state, row, request, owner):
             trial[1]['percentage'] = float(request['trialThreshold'])
         else:
             raise ValueError('state lacks an editable trial (DamageCheck percentage must be <=100)')
+
+
+def _standard_parameters(state, row, request, owner):
+    path = row[1] if row[1].endswith('.esdl.amf3.deflate') else row[1] + '.esdl.amf3.deflate'
+    document = decode_esdl(state.raw(path))
+    edit_standard_parameters(document, request)
     target = 'battle/enemy/boss/' + identity(owner, 'esdl')
     set_owned_resource(state, target + '.esdl.amf3.deflate', encode_esdl(document))
     row[1] = target
 
 
-def apply_behavior(state, quest, request):
+def validate_behavior_parameters(request):
     for key, dependency in [('intervalFrames','state'), ('trialThreshold','state'), ('damageMultiplier','slot')]:
         if key in request and dependency not in request:
             raise ValueError(f'{key} requires {dependency}')
@@ -158,6 +163,10 @@ def apply_behavior(state, quest, request):
             raise ValueError(f'invalid behavior parameter {key}')
     if 'intervalFrames' in request and request['intervalFrames'] != int(request['intervalFrames']):
         raise ValueError('intervalFrames must be an integer')
+
+
+def apply_behavior(state, quest, request):
+    validate_behavior_parameters(request)
     document, enemy = select_enemy(state, quest, request['enemyCode'])
     old_code = enemy['code']; owner = identity(document['quest']['selector'], request['enemyCode'])
     alias, path, row = isolate_enemy(state, document, enemy)

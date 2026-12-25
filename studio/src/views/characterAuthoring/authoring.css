@@ -1,0 +1,20 @@
+/* Form layout uses the same Studio controls, cards and color variables as the clone wizard. */
+.character-authoring { min-width: 0; }
+.authoring-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 8px 14px; }
+.authoring-field { display: grid; align-content: start; gap: 4px; min-width: 0; margin-bottom: 8px; }
+.authoring-field input, .authoring-field select, .authoring-field textarea { width: 100%; min-width: 0; }
+.character-authoring fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 6px 0; min-width: 0; }
+.character-authoring .authoring-table { overflow: auto; max-height: 440px; margin: 6px 0; }
+.authoring-table input[type="number"] { width: 7em; }
+.authoring-table td > input:not([type]) { width: 6em; }
+.authoring-mana-preview { width: 100%; height: 180px; background: var(--surface); }
+.authoring-mana-preview line { stroke: var(--border); }
+.authoring-mana-preview circle { fill: var(--accent); }
+.authoring-mana-preview text { fill: currentColor; font-size: 3px; }
+.authoring-actions { margin-top: 12px; }
+.authoring-draft-list { margin: 12px 0; }
+.authoring-draft-list ul { margin: 6px 0; }
+.character-authoring .character-steps { flex-wrap: nowrap; overflow-x: auto; padding: 2px 0; }
+.character-steps li { flex: none; display: flex; align-items: center; position: relative; white-space: nowrap; }
+.character-steps li + li { margin-left: 8px; }
+.character-steps .step-separator { position: absolute; right: calc(100% + 5px); color: var(--muted); }

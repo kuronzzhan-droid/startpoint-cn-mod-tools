@@ -20,6 +20,8 @@ export interface CustomEdit {
   new: string;
 }
 
+export type IdentityTextColumn = "0" | "3";
+
 export interface Pending {
   ops: AbilityOp[];
   text: TextEdit[];
@@ -27,6 +29,7 @@ export interface Pending {
   attach: AttachOp[];
   /** character_text c10 (wf text also syncs character c18 and both server mirrors). */
   leaderName: TextPair | null;
+  identityText: Partial<Record<IdentityTextColumn, TextPair>>;
   sharedOk: Record<string, boolean>; // `${table}/${key}`
   /** All owners known for keys touched by custom/attach edits (sharedId → owners). */
   owners: Record<string, string[]>;
@@ -37,8 +40,21 @@ export interface Pending {
 }
 
 export const EMPTY_PENDING: Pending = {
-  ops: [], text: [], custom: [], attach: [], leaderName: null, sharedOk: {}, owners: {}, tierConfirmed: false, tierRisk: false,
+  ops: [], text: [], custom: [], attach: [], leaderName: null, identityText: {},
+  sharedOk: {}, owners: {}, tierConfirmed: false, tierRisk: false,
 };
+
+export function setIdentityText(p: Pending, column: IdentityTextColumn, old: string, value: string): Pending {
+  const identityText = { ...p.identityText };
+  if (value === old) delete identityText[column];
+  else identityText[column] = { old, new: value };
+  return { ...p, identityText };
+}
+
+export function characterTextSections(p: Pending): Record<string, TextPair> | undefined {
+  const sections = { ...p.identityText, ...(p.leaderName ? { "10": p.leaderName } : {}) };
+  return Object.keys(sections).length ? sections : undefined;
+}
 
 export function isTierOp(op: AbilityOp): boolean {
   return op.table === "action_skill" && (op.op === "insert_row" || op.op === "delete_row" || op.op === "move_row");
@@ -183,7 +199,8 @@ export function buildRequest(p: Pending, entries: AbilityEntry[]): AbilityReques
     if (c.section === "desc_override") (text.desc_override ??= {})[c.key] = { old: c.old, new: c.new };
     else (text.custom_ability_string ??= {})[c.key] = { old: c.old ?? "", new: c.new };
   }
-  if (p.leaderName) text.character_text = { "10": p.leaderName };
+  const characterText = characterTextSections(p);
+  if (characterText) text.character_text = characterText;
   if (Object.keys(text).length) request.text = text;
   // wf text takes one request-level shared_ok for panel strings; the UI requires each shared key confirmed.
   if (p.custom.some((c) => (p.owners[sharedId(c.section, c.key)] ?? []).length > 1 && shared(c.section, c.key))) {
@@ -193,7 +210,7 @@ export function buildRequest(p: Pending, entries: AbilityEntry[]): AbilityReques
 }
 
 export function pendingCount(p: Pending): number {
-  return p.ops.length + p.text.length + p.custom.length + p.attach.length + (p.leaderName ? 1 : 0);
+  return p.ops.length + p.text.length + p.custom.length + p.attach.length + Object.keys(characterTextSections(p) ?? {}).length;
 }
 
 export function touches(p: Pending, table: string, key: string): boolean {

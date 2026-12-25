@@ -5,10 +5,9 @@ from collections import OrderedDict
 import copy
 import hashlib
 import threading
-import zlib
-import wf_dsl
 from .edit_state import freeze_tree
-from .terrain_objects import geometry, point
+from .terrain_mechanisms import mechanism_info
+from .terrain_objects import decode, geometry, point
 
 _TERRAIN_CACHE: OrderedDict[tuple[int, bytes], list[dict]] = OrderedDict()
 _TERRAIN_LOCK = threading.RLock()
@@ -20,9 +19,10 @@ def _parse_waves(raw: bytes, logical: str) -> list[dict]:
         if key in _TERRAIN_CACHE:
             _TERRAIN_CACHE.move_to_end(key)
             return copy.deepcopy(_TERRAIN_CACHE[key])
-    tree = wf_dsl.parse_dsl(zlib.decompress(raw, -15))["tree"]
-    if not isinstance(tree, dict):
-        raise ValueError(f"terrain is not an object: {logical}")
+    try:
+        tree = decode(raw)
+    except ValueError as exc:
+        raise ValueError(f"invalid terrain {logical}: {exc}") from exc
     waves = []
     for layer in tree.get("layers", []):
         if layer.get("type") != "objectgroup":
@@ -35,6 +35,7 @@ def _parse_waves(raw: bytes, logical: str) -> list[dict]:
                     "object_id": obj.get("id"), "rect": geometry(obj), "runtime_point": point(obj)}
                    for index, obj in enumerate(o for o in objects if o.get("type") == "COFFIN")]
         waves.append({**layer, "name": str(layer.get("name", "")), "objects": objects,
+                      "mechanisms": [info for obj in objects if (info := mechanism_info(obj)) is not None],
                       "bounds": [geometry(o) for o in objects if o.get("type") == "BOUNDS"],
                       "coffins": coffins, "named_positions": positions,
                       "custom_positions": [p for p in positions if p["type"] == "CUSTOM_POSITION"],

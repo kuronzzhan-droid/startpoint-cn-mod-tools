@@ -248,6 +248,8 @@ def test_route_verbs():
           for suffix in ("build", "build/cancel", "deliveries/(?P<name>[^/]+)/device-result",
                          "deliveries/(?P<name>[^/]+)/device-result/import")),
     }
+    devrun_actions = {rf"^/api/devrun/{suffix}$" for suffix in (
+        "validate", "simulate", "battle", "export", "export/open", r"jobs/(?P<job_id>[A-Za-z0-9_-]+)/cancel")}
     assert all(pattern.pattern.startswith(("^/api/drafts/", "^/api/boss/drafts", "^/api/studio/weapons/",
                                            "^/api/studio/characters/"))
                or pattern.pattern == "^/api/studio/views/export-store$"
@@ -261,6 +263,7 @@ def test_route_verbs():
                                     "deliveries/(?P<name>[^/]+)/device-result",
                                     "deliveries/(?P<name>[^/]+)/device-result/import"))}
                or pattern.pattern in scene_actions
+               or pattern.pattern in devrun_actions
                # 深渊回廊内容编辑：工作区命令、打包、快照与隔离试验服应用（逐条登记在 test_studio.py）
                or pattern.pattern.startswith("^/api/corridor/")
                for verb, pattern, _ in app.routes if verb == "POST")
