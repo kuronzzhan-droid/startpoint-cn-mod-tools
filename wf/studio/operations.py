@@ -331,6 +331,10 @@ class DraftOps:
     def _registered_voice(self, cid, voice):
         line = next((item for item in self.voice_lines(cid)["lines"] if item["voice"] == voice
                      and (item["speechRow"] is not None or voice in voice_mod.FIXED_LINES)), None)
+        if line is None and voice in voice_mod.FIXED_LINES:
+            from .character_clone import clone_change
+            if clone_change(self.store.load(cid)):  # The donor may lack a fixed battle clip that the new character has.
+                return {"subtitle": ""}
         if line is None:
             raise DraftError(f"{voice} 不是已登记的语音路径，请先新增台词")
         return line

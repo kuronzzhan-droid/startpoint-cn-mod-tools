@@ -205,7 +205,26 @@
         "from": {"$ref": "#/$defs/characterId"}, "to": {"$ref": "#/$defs/characterId"},
         "code": {"$ref": "#/$defs/code"}, "skill": {"enum": ["copy", "reuse"], "default": "copy"},
         "element": {"type": "integer", "minimum": 0, "maximum": 5},
-        "name": {"type": "string", "minLength": 1, "maxLength": 80}
+        "name": {"type": "string", "minLength": 1, "maxLength": 80},
+        "profile": {"type": "object", "additionalProperties": false, "minProperties": 1, "properties": {
+          "race": {"type": "string", "pattern": "^[A-Za-z]+(,[A-Za-z]+)*$"},
+          "identityCharacterId": {"$ref": "#/$defs/characterId", "description": "character c27：同一人物的基准角色"},
+          "statusFrom": {"$ref": "#/$defs/characterId", "description": "基础数值沿用哪个现有角色"},
+          "speech": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"$ref": "#/$defs/speechRow"}, "description": "替换母本的整组台词行"}}},
+        "extras": {"$ref": "#/$defs/characterCloneExtras"},
+        "abilityEdits": {"$ref": "#/$defs/abilityRequest"}
+      }
+    },
+    "characterCloneExtras": {
+      "type": "object", "additionalProperties": false, "minProperties": 1,
+      "description": "随克隆新增的私有固有状态行、文案键和技能程序；键必须空闲且被引用",
+      "properties": {
+        "uniqueConditions": {"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^[1-9][0-9]*$"},
+          "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
+        "strings": {"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$"},
+          "additionalProperties": {"type": "string", "pattern": "\\S"}},
+        "programs": {"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^battle/action/skill/action/"},
+          "additionalProperties": {"type": "string", "minLength": 1, "description": "base64 的 .action.dsl.amf3.deflate 原始字节；键不带后缀"}}
       }
     },
     "weaponRequest": {
@@ -930,7 +949,7 @@
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "logicalPath": {
       "type": "string",
-      "pattern": "^(character|battle|master)/[a-z0-9_]+(/[A-Za-z0-9_.\\-]+)+$",
+      "pattern": "^(character|battle|master)/[a-z0-9_]+(/[A-Za-z0-9_.$\\-]+)+$",
       "description": "游戏逻辑路径（未哈希）；媒体使用 character/ 与 battle/，master/ 仅允许 character_clone 的存储态文件"
     },
     "draftPath": {
@@ -1264,6 +1283,11 @@
                      "required": ["spec", "templateCode", "inputs", "assets", "manaNodes"],
                      "properties": {"reservations": {"$ref": "#/$defs/reservations"}, "spec": {"$ref": "#/$defs/characterCloneRequest"},
                        "templateCode": {"$ref": "#/$defs/code"},
+                       "extras": {"type": "object", "additionalProperties": false,
+                         "required": ["uniqueConditions", "strings", "programs"],
+                         "properties": {"uniqueConditions": {"type": "array", "items": {"type": "string"}},
+                           "strings": {"type": "array", "items": {"type": "string"}},
+                           "programs": {"type": "array", "items": {"type": "string"}}}},
                        "variant": {"type": "object", "additionalProperties": false,
                          "required": ["rule", "zone", "changes", "manual", "programs"],
                          "properties": {"rule": {"const": "zone"},

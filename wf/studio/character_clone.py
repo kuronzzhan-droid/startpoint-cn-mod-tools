@@ -11,7 +11,7 @@ from .clone_assets import checklist, collect_assets, special_checks
 from .clone_server import SERVER_FILES, server_root as _server_root, server_files, server_plan
 from .pixel_workshop import family_paths
 from .deliver_media import read_root
-from .drafts import DraftError, new_change_id, now, sha256, status, validate, verify
+from .drafts import DraftError, DraftStore, new_change_id, now, sha256, status, validate, verify
 
 
 def clone_change(draft):
@@ -68,7 +68,8 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
     if isinstance(request, dict) and "rarity" in request:
         raise DraftError("不支持 rarity 字段：星级必须继承母本，尚未完成星级相关表与资产的全联动")
     validate(request, "characterCloneRequest")
-    spec = {**request, "skill": request.get("skill", "copy")}
+    from .clone_extras import add_extras, split_request
+    spec, extras, edits = split_request(request)
     with (ops.store._lock if preview else ops.store.transaction()):
         _vacant(ops, spec, server_dir)
         client, tables, nodes = build_tables(ops.source, spec)
@@ -78,6 +79,7 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
             raise DraftError("Mana node segment is reserved: " + json.dumps(reserved, ensure_ascii=False))
         donor = ops.source.table("character")[spec["from"]][0]
         assets, inputs, matrix, checks = collect_assets(ops.source, donor[0], spec["code"], int(donor[2]))
+        carried = add_extras(ops, spec, extras, client, tables, assets, server_dir=server_dir)
         variant = None
         if transform is not None:
             variant = transform(client, tables, assets, inputs, checks)
@@ -85,6 +87,8 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
         planned = [{"logical": logical, "root": "common", "addedKeys": owned[logical],
                     "size": len(raw), "sha256": sha256(raw)} for logical, raw in sorted(client.items())]
         if preview:
+            if carried or edits:
+                checks.extend(_rehearse(ops, request, server_dir, transform))
             server_tables = server_plan(client, spec["to"], server_dir)
             if server_dir is None:
                 checks.append({"level": "error", "code": "character.server_inputs",
@@ -101,7 +105,9 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
         staged = {}
         for (root, logical), raw in sorted(members.items()):
             before = read_root(ops.source, root, logical)
-            rel = f"files/clone/{root}/{logical}"
+            # Program names repeat the code twice; a short draft name stays inside the Windows path limit.
+            rel = (f"files/clone/program/{sha256(logical.encode())[:16]}.dsl" if "$" in logical
+                   else f"files/clone/{root}/{logical}")
             staged[rel] = raw
             files.append({"logical": logical, "root": root, "draft": rel, "sha256": sha256(raw),
                           "size": len(raw), "encoding": "stored", "approximate": False,
@@ -114,11 +120,18 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
         if variant is not None:
             change["params"]["variant"] = variant
             change["params"]["reservations"] = {"string_id": variant.get("stringIds", [])}
+        if carried is not None:
+            change["params"]["extras"] = carried
         validate(change, "change")
         try:
             for relative, raw in staged.items():
                 ops.store.write_file(cid, relative, raw)
             draft = ops.store.put_change(cid, spec["code"], ops.source.version, change)
+            if edits:
+                from .ability import AbilityEditor
+                draft = AbilityEditor(ops.source, store=ops.store, server_dir=server_dir).apply(cid, edits)["changeset"]
+            if carried or edits:
+                checks.extend(_reference_checks(ops.source, ops.store, draft, server_dir))
         except Exception:
             ops.store.discard_all(cid)
             raise
@@ -126,6 +139,27 @@ def clone(ops, request, *, server_dir=None, preview=False, transform=None):
             "status": status(draft), "assets": checklist(draft), "tables": planned, "checks": checks,
             "buildable": not any(c["level"] == "error" for c in checks), "runtime": "未执行",
             **({"variant": variant} if variant is not None else {})}
+
+
+def _rehearse(ops, request, server_dir, transform):
+    """Preview a one-shot submit in a throwaway store; the real draft root is never written."""
+    from tempfile import TemporaryDirectory
+    from .operations import DraftOps
+    with TemporaryDirectory(prefix="wf-clone-preview-") as folder:
+        trial = DraftOps(ops.source, store=DraftStore(Path(folder) / "drafts"), characters=ops.character_list)
+        result = clone(trial, request, server_dir=server_dir, transform=transform)
+        return [c for c in result["checks"] if c["code"] == "character.extras"]
+
+
+def _reference_checks(source, store, draft, server_dir):
+    from .ability import compile_ability_operations
+    from .clone_extras import check_references
+    members = clone_members(source, store, draft)
+    effective = overlay_source(source, members)
+    effective._clone_text_cid = draft["characterId"]
+    ability = compile_ability_operations(effective, store, draft, server_dir=server_dir)
+    members.update({("common", logical): raw for logical, raw in ability["client"].items()})
+    return check_references(overlay_source(source, members), clone_change(draft), edited=bool(ability["client"]))
 
 
 def clone_members(source, store, draft):
@@ -237,6 +271,9 @@ def compile_clone(source, store, draft, *, server_dir=None, **pf_options):
             raise DraftError("旧克隆草稿仍共享母本队长或能力键；请重新克隆后交付")
     validate_speech(final.table(T.SPEECH).get(cid, []))
     checks.extend(special_checks(final, draft["code"], int(row[2])))
+    if clone_change(draft)["params"].get("extras"):
+        from .clone_extras import check_references
+        checks.extend(check_references(final, clone_change(draft)))
     missing = [item["logical"] for item in checklist(draft)
                if not (int(row[2]) < 4 and item["logical"] in family_paths(draft["code"], "special"))
                and read_root(final, item["root"], item["logical"]) is None]
