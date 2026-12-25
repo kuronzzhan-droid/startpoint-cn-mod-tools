@@ -21,6 +21,7 @@ from .devrun_base import open_unity_base
 from .devrun_candidate import require_client_base, require_current_base
 from .drafts import DraftError
 from .rehearsal_server import key_diff
+from .rules_pack import PENDING
 
 EXPORT_ROOT = REPOSITORY / "work/studio-exports"
 EXPORT_NAME = re.compile(r"[a-z][a-z0-9_-]*-[A-Za-z0-9._-]+-\d{8}-\d{6}-\d{6}(?:-[0-9a-f]{12})?|corridor-[0-9]+-[a-f0-9]{32}")
@@ -144,6 +145,7 @@ def _report(document):
     for item in document["files"]:
         labels = "、".join(WARNINGS[flag] for flag in item["flags"]) or "—"
         rows.append(f"| `{item['logicalPath']}` | {LABELS[item['destination']]} | {labels} | `{item['source']}` |")
+    rows += ["", "## 还没完成", "", *(f"- **{item}**" for item in document["pending"])] if document["pending"] else []
     rows += ["", "## 警告", ""]
     rows += [f"- {warning}" for warning in document["warnings"]] or ["- 本次没有证书表或战斗表标记。"]
     rows += ["- 覆盖层前像来自本机 Unity 基底。发版前须核对目标 PC、安卓、适用的语言包及整表差异。",
@@ -199,7 +201,8 @@ def export_draft(app, config, kind: str, subject_id: str, *, revision: int | Non
                     "createdAt": now.isoformat(), "kind": kind, "subjectId": draft.subject_id,
                     "draftName": draft.name, **draft.binding(), "files": files,
                     "candidate": draft.manifest(),
-                    "counts": counts, "warnings": [*warnings, *base_warnings]}
+                    "counts": counts, "warnings": [*warnings, *base_warnings],
+                    "pending": [PENDING] if counts["server"] else []}
         write_json(stage / "export.json", document)
         (stage / "EXPORT.md").write_text(_report(document), encoding="utf-8", newline="\n")
         require_current_base(draft, config, server_dir=app.server_dir)
