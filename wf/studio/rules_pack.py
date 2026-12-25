@@ -18,7 +18,7 @@ MAGIC = b"WFVFS1\0\0"
 ALIASES = "__wf_aliases.json"
 RUNTIME = "local/corridor-runtime.js"
 PENDING = ("还缺：客户端规则包 SemiOfflineRules.bytes 未重建，服务端也未登记新的规则版本。"
-           "完成这两步前，新角色和新卡池在客户端里不能抽取、点玛纳或兑换。")
+           "完成这两步前，新角色、新卡池和单人关卡在客户端本机结算时不认，不能抽取、点玛纳、兑换或领取通关奖励。")
 
 
 def read_pack(raw: bytes) -> dict[str, bytes]:

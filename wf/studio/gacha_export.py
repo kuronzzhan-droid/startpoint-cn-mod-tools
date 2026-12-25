@@ -103,7 +103,7 @@ def export_pool(draft_path, config, server_dir, *, character_export=None, rules=
             write_json(folder / "rules-lock.json", new_lock)
             document["rulesPack"] = difference
             document["pending"] = ["规则包只生成了候选，未放进客户端；服务端也未登记新的规则版本。"
-                                   "完成这两步前，新角色和新卡池在客户端里不能抽取、点玛纳或兑换。"]
+                                   "完成这两步前，新角色、新卡池和单人关卡在客户端本机结算时不认，不能抽取、点玛纳、兑换或领取通关奖励。"]
         write_json(stage / "export.json", document)
         (stage / "EXPORT.md").write_text(_report(document), encoding="utf-8", newline="\n")
         stage.rename(out)
