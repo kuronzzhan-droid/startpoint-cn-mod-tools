@@ -19,6 +19,15 @@ def source_arguments(parser):
 
 
 def add_commands(sub):
+    pixel = sub.add_parser("pixel-from-json", help="从像素 JSON 预览或保存小人动作")
+    pixel.add_argument("cid")
+    pixel.add_argument("--front", type=Path, required=True)
+    pixel.add_argument("--back", type=Path, required=True)
+    pixel.add_argument("--liedown", type=Path)
+    pixel.add_argument("--actions", nargs="+", help="动作名用空格或逗号分开，默认生成全部可用配方和待机")
+    pixel.add_argument("--save", action="store_true")
+    pixel.add_argument("--out-dir", type=Path, help="写出底图、预览帧与 manifest.json")
+
     from .batch import add_commands as add_batch_commands
     add_batch_commands(sub)
     from .delivery_actions import add_commands as add_delivery_actions
