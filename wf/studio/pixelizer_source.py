@@ -84,6 +84,8 @@ def from_bases(ops, cid, bases, *, manual=None, actions=None, save=False, out_di
              "message": "沿用原有，未重画" if (family, name) in slots else "原动作缺失，未重画"}
             for name, family in PRESERVED.items() if name not in overridden],
     }
+    special_totals = {name: sum(f["duration"] for f in manual[name])
+                      for name in overridden if PRESERVED.get(name) == "special"}
     requests = []
     for name in (*GENERATED, *PRESERVED):
         if name not in selected or (name in PRESERVED and name not in manual):
@@ -108,7 +110,7 @@ def from_bases(ops, cid, bases, *, manual=None, actions=None, save=False, out_di
         request = {"family": family, "action": name,
                    "frames": [{"png": f["png"], "duration": f["duration"], "anchor": list(ORIGIN)}
                               for f in preview]}
-        checked = ops.pixel_save(cid, {**request, "dryRun": True})
+        checked = ops.pixel_save(cid, {**request, "dryRun": True}, special_totals=special_totals)
         errors = [c["message"] for c in checked["checks"] if c["level"] == "error"]
         if errors:
             raise DraftError(f"{name}：" + "；".join(errors))
@@ -118,7 +120,7 @@ def from_bases(ops, cid, bases, *, manual=None, actions=None, save=False, out_di
 
     if save:
         for request, item in requests:
-            item["changeId"] = ops.pixel_save(cid, request)["change"]["id"]
+            item["changeId"] = ops.pixel_save(cid, request, special_totals=special_totals)["change"]["id"]
         result["saved"] = bool(requests)
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)

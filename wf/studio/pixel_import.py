@@ -6,8 +6,8 @@
 
 * 与「生成」同一套规则（``deliver_pixel.slot_problems`` / ``frame_problems``），
   保存与 dryRun 遇到就阻断，不会出现「存得进、生成不了」：帧不能超过帧框、必须有
-  透明背景、锚点不能把可见像素推出帧框；只能替换已有动作槽，不能新增；只有末尾
-  动作能改总长（非末尾动作改总长会挤动其它动作槽）；
+  透明背景、锚点不能把可见像素推出帧框；只能替换已有动作槽，不能新增；末尾动作和
+  special 族紧接 special_pose 的 special_land 可改总长；
 * 帧可以是 PNG、原始 RGBA（画板用，不经浏览器 canvas）或整张精灵图由后端切帧；
 * 图集预算：把本族其它动作的帧（裁空白后）与新帧一起，用客户端 MaxRects 打包器
   的 1:1 移植（``wf_atlas_budget_check.pack``）估算新 sprite_sheet 尺寸，再折算
@@ -152,7 +152,7 @@ class PixelImporter:
                 "sheet": f"character/{code}/pixelart/{sheet}.png"}
 
     def check(self, code: str, family: str, action: str, frames: list[Image.Image], durations: list[int],
-              anchors: list | None = None) -> dict:
+              anchors: list | None = None, *, totals: dict | None = None) -> dict:
         from .deliver_pixel import frame_box, frame_problems, slot_problems
         data = self.family_frames(code, family)
         checks: list[dict] = []
@@ -165,7 +165,7 @@ class PixelImporter:
         original_total = None if sequence is None else sequence["end"] - sequence["begin"] + 1
         total = sum(durations)
         # Same rules as 生成 (compile): a save that passes here also compiles.
-        for problem in slot_problems(data["timeline"], data["keys"], action, total):
+        for problem in slot_problems(data["timeline"], data["keys"], action, total, family=family, totals=totals):
             checks.append({"level": "error", "code": "pixel.slot", "message": problem})
         for i, image in enumerate(frames):
             anchor = anchors[i] if anchors else (-frame.get("x", 0), -frame.get("y", 0))

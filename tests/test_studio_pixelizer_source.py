@@ -169,3 +169,53 @@ def test_pixelizer_manifest_errors(tmp_path, capsys, override):
     assert draft.main(args + ["--frames", str(path), "--save"]) == 1
     assert "neutral[0]" in json.loads(capsys.readouterr().out)["error"]
     assert not (tmp_path / "drafts").exists()
+
+
+@pytest.mark.parametrize("land,pose", [(3, None), (8, None), (None, 2), (None, 7), (9, 1), (2, 8), (8, 6)])
+def test_special_retime(tmp_path, studio, land, pose):
+    from wf.studio.deliver_media import encode_tree, tree
+    from wf.studio.drafts import DraftError
+
+    run, source, store, files = studio
+    paths = family_paths(BASE_CODE, "special")
+    atlas = tree(files["common", paths[1]])
+    prefix = tree(files["common", paths[2]])["name"]
+    # Different poses on either side of a sparse endpoint, plus an unrelated tail.
+    files["common", paths[1]] = encode_tree([
+        dict(atlas[0], n=f"{prefix}{k:04d}", x=x) for k, x in [(5, 0), (7, 8), (10, 16), (14, 24)]])
+    seq = [dict(name="special_land", kind="pass", begin=1, end=5),
+           dict(name="special_pose", kind="once", begin=6, end=10)]
+    files["common", paths[3]] = encode_tree({"sequences": seq})
+    old = decode_family([files["common", p] for p in paths])
+    manual = {name: [dict(path=path, duration=duration, dy=0)]
+              for name, path, duration in [("special_land", "front.json", land), ("special_pose", "back.json", pose)]
+              if duration}
+    manifest = tmp_path / "manual.json"
+    manifest.write_text(json.dumps(manual))
+    args = ("--frames", str(manifest), "--actions", ",".join(manual))
+    split, end = land or 5, (land or 5) + (pose or 5)
+    if end >= 14:
+        for opts in [(), ("--save",)]:
+            with pytest.raises(DraftError, match="序列外"):
+                run(*args, *opts)
+        assert not store.root.exists()
+        return
+    preview = run(*args)
+    assert run(*args, "--save")["saved"]
+    changeset = store.load(CID)
+    changeset["changes"].reverse()
+    members = compile_pixels(source, store, changeset).members
+    new = decode_family([members["common", p] for p in paths])
+    assert new["timeline"]["sequences"] == [dict(seq[0], end=split), dict(seq[1], begin=split + 1, end=end)]
+    assert new["keys"] == ([split, end, 14] if pose else [split, split + 2, end, 14])
+    assert new["entries"][14] == old["entries"][14]
+    painted = {a["action"]: Image.open(io.BytesIO(base64.b64decode(a["frames"][0]["png"]))).tobytes()
+               for a in preview["actions"]}
+
+    def pixels(data, pos):
+        key = data["keys"][bisect_left(data["keys"], pos)]
+        return restore_frame(data["sheet"], data["entries"][key]).tobytes()
+
+    for t in range(1, end + 1):
+        name, original = ("special_land", t) if t <= split else ("special_pose", t - split + 5)
+        assert pixels(new, t) == (painted[name] if name in painted else pixels(old, original))
