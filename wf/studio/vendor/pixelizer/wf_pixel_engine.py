@@ -1747,6 +1747,9 @@ def render_base(raw: bytes, shadow="none"):
         w, h = get_json_dimensions(data)
         if not (1 <= w <= 256 and 1 <= h <= 256):
             raise ValueError("Canvas must fit the 256 x 256 game frame")
+        meta = data.get("meta", {})
+        if "center_x" in meta and (type(meta["center_x"]) is not int or not 0 <= meta["center_x"] < w):
+            raise ValueError("meta.center_x must be a zero-based column inside the canvas")
         report = validate_sprite_json(data)
         if not report["ok"]:
             raise ValueError(" ".join(report["errors"]))
@@ -1762,6 +1765,7 @@ def render_base(raw: bytes, shadow="none"):
     if not visible:
         raise ValueError("No visible pixels after removing shadow")
     return encode_matrix_to_png(mat), {
+        **({"center_x": meta["center_x"]} if "center_x" in meta else {}),
         "width": w, "height": h, "baseline": max(y for y, _ in visible) + 1,
         "colors": len({px for _, px in visible}), "sha256": hashlib.sha256(raw).hexdigest(),
         "warnings": report["warnings"],

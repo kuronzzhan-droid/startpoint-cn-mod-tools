@@ -25,7 +25,8 @@ def inputs(tmp_path):
     return args
 
 
-def test_pixelizer_roundtrip(tmp_path, monkeypatch):
+@pytest.fixture
+def studio(tmp_path, monkeypatch):
     files = {("common", path): raw for family in UNIVERSAL_RANGES
              for path, raw in zip(family_paths(BASE_CODE, family), complete_family(family))}
     source = Source(files)
@@ -38,6 +39,11 @@ def test_pixelizer_roundtrip(tmp_path, monkeypatch):
     def run(*extra):
         return draft.run(draft.build_parser().parse_args(args + list(extra)))
 
+    return run, source, store, files
+
+
+def test_pixelizer_roundtrip(tmp_path, studio):
+    run, source, store, files = studio
     preview = run()
     assert preview == run()
     assert preview["ground"] == 1  # fixture fy=-121, visible height=8
@@ -93,3 +99,73 @@ def test_pixelizer_invalid_input(tmp_path, capsys, invalid):
     assert draft.main(args + ["--out-dir", str(out), "--save"]) == 1
     assert "back" in json.loads(capsys.readouterr().out)["error"]
     assert not out.exists() and not (tmp_path / "drafts").exists()
+
+def test_pixelizer_manual(tmp_path, studio):
+    from wf.studio.drafts import DraftError
+    run, source, store, _ = studio
+    path = tmp_path / "frames.json"
+    art = {"meta": {"center_x": 2}, "grid": ["..x....", ".xxxxx.", ".xxxxx.", "..xx..."],
+           "palette": {"x": "#ab3421"}}
+    (tmp_path / "step.json").write_text(json.dumps(art))
+    manifest = {name: [{"path": "step.json", "duration": end - begin + 1, "dy": -2}]
+                for slots in UNIVERSAL_RANGES.values() for name, (begin, end) in slots.items()}
+    manifest["walk_front"] = [{"path": "back.json", "duration": 6, "dy": 0},
+                              {"path": "step.json", "duration": 18, "dy": -2}]
+    args = ["--frames", str(path)]
+    path.write_text(json.dumps({**manifest, "walk_back": manifest["neutral"]}))
+    with pytest.raises(DraftError, match="总时长"):
+        run(*args, "--save")
+    assert not store.root.exists()
+    path.write_text(json.dumps(manifest))
+    subset = run(*args, "--actions", "special_pose")
+    assert {p["action"] for p in subset["preserved"]} == {"skill_ready", "special_land"}
+    result = run(*args, "--save")
+    assert not result["preserved"] and len(result["actions"]) == 11
+    members = compile_pixels(source, store, store.load(CID)).members
+    for family, slots in UNIVERSAL_RANGES.items():
+        data = decode_family([members["common", p] for p in family_paths(BASE_CODE, family)])
+        for name, (begin, end) in slots.items():
+            for t in [begin, end]:
+                key = data["keys"][bisect_left(data["keys"], t)]
+                frame = restore_frame(data["sheet"], data["entries"][key])
+                if name == "walk_front" and t == begin:
+                    assert frame.getpixel((128, 124)) == (101, 67, 33, 255)
+                else:
+                    assert frame.getpixel((128, 122)) == (171, 52, 33, 255)
+                    assert frame.getbbox() == (127, 122, 132, 126)
+
+
+def test_pixelizer_center_recipes(tmp_path, studio):
+    run, *_ = studio
+    original = run()
+    for name in ("front", "back"):
+        path = tmp_path / (name + ".json")
+        obj = json.loads(path.read_text())
+        obj["meta"] = {"center_x": 1}
+        path.write_text(json.dumps(obj))
+    def boxes(preview):
+        return {a["action"]: [Image.open(io.BytesIO(base64.b64decode(f["png"]))).getbbox()
+                              for f in a["frames"]] for a in preview["actions"]}
+    before, after = boxes(original), boxes(run())
+    for name in ("neutral", "walk_front", "walk_back", "kachidoki", "into_coffin", "revive"):
+        assert after[name][0 if name != "revive" else -1][0] == 127
+    assert after["kachidoki"][1:] == before["kachidoki"][1:]
+    assert after["into_coffin"][-1] == before["into_coffin"][-1]
+    assert after["ghost_neutral"][0][0] == 127
+    assert after["ghost_raise"][-1][1] == before["ghost_raise"][-1][1]
+
+
+@pytest.mark.parametrize("override", [{"path": "../back.json"}, {"path": "absolute"},
+                                      {"dy": True}, {"duration": 0}, {"duration": 1.5}])
+def test_pixelizer_manifest_errors(tmp_path, capsys, override):
+    args = inputs(tmp_path)
+    folder = tmp_path / "sub"
+    folder.mkdir()
+    path = folder / "frames.json"
+    if override.get("path") == "absolute":
+        override = {"path": str(tmp_path / "back.json")}
+    frame = {"path": "step.json", "duration": 2, "dy": 0, **override}
+    path.write_text(json.dumps({"neutral": [frame]}))
+    assert draft.main(args + ["--frames", str(path), "--save"]) == 1
+    assert "neutral[0]" in json.loads(capsys.readouterr().out)["error"]
+    assert not (tmp_path / "drafts").exists()

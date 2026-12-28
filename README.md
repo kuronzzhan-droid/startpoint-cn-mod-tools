@@ -14,7 +14,31 @@ python -m wf.studio.draft pixel-from-json 123456 --front a.json --back b.json --
 默认只预览。--out-dir 输出底图、256×256 动作帧和 manifest.json，省略时帧随 JSON 以 base64 PNG 返回。
 --save 按动作写入 pixel_action，沿用草稿态待机地线和原动作总时长。省略 --actions 时生成已有槽位的待机及
 [像素工坊](docs/studio/README.md)七个程序化动作。缺少躺倒时沿用工坊的正面旋转方案。
-skill_ready、special_land、special_pose 沿用原有，未重画，逐项见 preserved。
+默认保留 skill_ready、special_land、special_pose，逐项见 preserved。
+
+每张像素 JSON 可在 meta 中加 `"center_x": 6`，表示原画布从 0 数起的第 6 列对齐帧框 x=128。
+裁透明边时自动换算。省略时按裁后宽度居中，程序旋转帧始终按旋转后宽度居中。
+
+用 `python -m wf.studio.draft pixel-from-json 123456 --front front.json --back back.json --frames frames.json --save`
+覆盖手画动作。以下 frames.json 示例适用于总长 24 帧的正面走路。
+
+~~~json
+{
+  "walk_front": [
+    {"path": "front.json", "duration": 6, "dy": 0},
+    {"path": "steps/left.json", "duration": 6, "dy": 1},
+    {"path": "front.json", "duration": 6, "dy": 0},
+    {"path": "steps/right.json", "duration": 6, "dy": 1}
+  ]
+}
+~~~
+
+path 必须是清单目录内的相对路径。duration 是正整数帧数，dy 是脚底相对 y=128 的整数偏移，向下为正，
+手画帧不再叠加待机地线。沿用工坊检查，非末尾动作必须保持总长，末尾动作也不能覆盖序列外端点。
+支持 pixelart 的 neutral、walk_front、walk_back、kachidoki、into_coffin、ghost_raise、ghost_neutral、
+revive、skill_ready 和 special 的 special_land、special_pose。未提供的动作按默认规则处理。
+--actions 同时筛选手画和合成动作，实际重画的动作从 preserved 移除。
+
 继续使用已有 draft build 编译游戏四件，未改动的 special 族沿用原资源。
 
 

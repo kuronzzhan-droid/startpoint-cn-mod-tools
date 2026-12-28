@@ -24,6 +24,7 @@ def add_commands(sub):
     pixel.add_argument("--front", type=Path, required=True)
     pixel.add_argument("--back", type=Path, required=True)
     pixel.add_argument("--liedown", type=Path)
+    pixel.add_argument("--frames", type=Path, help="手画动作清单，帧路径相对清单目录")
     pixel.add_argument("--actions", nargs="+", help="动作名用空格或逗号分开，默认生成全部可用配方和待机")
     pixel.add_argument("--save", action="store_true")
     pixel.add_argument("--out-dir", type=Path, help="写出底图、预览帧与 manifest.json")
