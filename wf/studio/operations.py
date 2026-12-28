@@ -150,18 +150,24 @@ class DraftOps:
         return self.portraits.mask_png(slot, self.official_codes())
 
     # -- pixel ----------------------------------------------------------
-    def pixel_save(self, cid: str, request: dict) -> dict:
+    def pixel_save(self, cid: str, request: dict, *, special_totals=None) -> dict:
         from .character_clone import ops_for
         bound = ops_for(self, cid)
         if bound is not self:
-            return bound.pixel_save(cid, request)
+            return bound.pixel_save(cid, request, special_totals=special_totals)
         validate(request, "pixelRequest")
         info = self.character(cid)
         frames = request_frames(request)
         durations = [int(item["duration"]) for item in request["frames"]]
+        totals = {}
+        if request["family"] == "special":
+            totals = {c["target"]["action"]: c["params"]["totalFrames"]
+                      for c in (self.store.load(cid) or {}).get("changes", [])
+                      if c["kind"] == "pixel_action" and c["target"]["family"] == "special"}
+            totals.update(special_totals or {})
         result = self._pixel_importer(cid, request["family"]).check(
             info["code"], request["family"], request["action"], frames, durations,
-            anchors=[item["anchor"] for item in request["frames"]])
+            anchors=[item["anchor"] for item in request["frames"]], totals=totals)
         for index, (image, item) in enumerate(zip(frames, request["frames"])):
             x, y = item["anchor"]
             if not (-image.width <= x <= image.width * 2 and -image.height <= y <= image.height * 2):

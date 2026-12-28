@@ -51,14 +51,18 @@ def trim(image: Image.Image) -> Image.Image:
     box = image.getchannel("A").getbbox()
     if box is None:
         raise DraftError("底图全透明")
-    return image.crop(box)
+    cropped = image.crop(box)
+    # PIL copies info through non-rotating transforms. Rebase after each crop.
+    if "wf_center_x" in image.info:
+        cropped.info["wf_center_x"] = image.info["wf_center_x"] - box[0]
+    return cropped
 
 
 def place(sprite: Image.Image, dy: int = 0, dx: int = 0) -> Image.Image:
     """把裁好的小人贴进 256² 帧框：脚底在 (128, 128+dy)，横向居中。"""
     canvas = Image.new("RGBA", (BOX, BOX))
     w, h = sprite.size
-    left, top = ORIGIN[0] - w // 2 + dx, ORIGIN[1] - h + dy
+    left, top = ORIGIN[0] - sprite.info.get("wf_center_x", w // 2) + dx, ORIGIN[1] - h + dy
     if left < 0 or top < 0 or left + w > BOX or top + h > BOX:
         raise DraftError("合成帧超出 256² 帧框")
     canvas.paste(sprite, (left, top))
@@ -108,7 +112,9 @@ def sway_bottom(sprite: Image.Image, shift: int) -> Image.Image:
 
 
 def rotate(sprite: Image.Image, degrees: float) -> Image.Image:
-    return trim(sprite.rotate(degrees, resample=Image.Resampling.NEAREST, expand=True))
+    rotated = sprite.rotate(degrees, resample=Image.Resampling.NEAREST, expand=True)
+    rotated.info.pop("wf_center_x", None)
+    return trim(rotated)
 
 
 def ghostify(sprite: Image.Image) -> Image.Image:
@@ -126,7 +132,7 @@ def ghostify(sprite: Image.Image) -> Image.Image:
     for k in range(min(3, h - 1)):
         y = h - 1 - k
         half = max(1, (w // 2) * (k + 1) // 4)
-        center = w // 2 + (1 if k == 1 else 0)
+        center = sprite.info.get("wf_center_x", w // 2) + (1 if k == 1 else 0)
         for x in range(w):
             if abs(x - center) > half:
                 px[x, y] = (0, 0, 0, 0)

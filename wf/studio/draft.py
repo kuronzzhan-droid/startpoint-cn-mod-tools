@@ -225,6 +225,13 @@ def run(args) -> dict:
                         "summon", "skill-templates", "skill-template", "boss", "ability"}:
         from .config import server_directory
         args.server_dir = server_directory(args.server_dir)
+    if args.command == "pixel-from-json":
+        from .pixelizer_source import from_bases, read_bases, read_frames
+        from .scratch import ops_for
+        bases = read_bases(args.front, args.back, args.liedown)
+        manual = read_frames(args.frames) if args.frames else {}
+        return from_bases(ops_for(_ops(args), args.cid), args.cid, bases, manual=manual,
+                          actions=args.actions, save=args.save, out_dir=args.out_dir)
     ops = _ops(args)
     if args.command == "balance-import":
         from .batch import run_command

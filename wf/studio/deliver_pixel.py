@@ -13,7 +13,8 @@ from .deliver_pixel_pack import budget_check, repack
 from .drafts import DraftError, sha256
 
 
-def slot_problems(timeline: dict, keys: list[int], action: str, total: int) -> list[str]:
+def slot_problems(timeline: dict, keys: list[int], action: str, total: int, *,
+                  family: str, totals: dict | None = None) -> list[str]:
     """Timeline rules one action replacement must satisfy (compile, save and dryRun share them)."""
     sequences = timeline.get("sequences", []) or []
     by_name = {s.get("name"): s for s in sequences}
@@ -24,13 +25,24 @@ def slot_problems(timeline: dict, keys: list[int], action: str, total: int) -> l
         return [f"原图集没有 {action} 动作槽：编辑台只替换已有动作，不能新增动作槽"]
     problems = []
     length = sequence["end"] - sequence["begin"] + 1
-    if total != length and sequence["end"] != max(s["end"] for s in sequences):
+    last = max(s["end"] for s in sequences)
+    pose = by_name.get("special_pose")
+    land = by_name.get("special_land")
+    pair = (family == "special" and land is not None and pose is not None
+            and pose["begin"] == land["end"] + 1 and pose["end"] == last
+            and all(s is pose or s["end"] <= land["end"] for s in sequences))
+    shifts_pose = pair and sequence is land
+    if total != length and sequence["end"] != last and not shifts_pose:
         problems.append(f"非末尾动作 {action} 必须保持原总时长 {length} 帧（现在 {total} 帧）："
-                        "只有末尾动作能改总长；请重新分配各帧停留帧数")
-    new_end = sequence["begin"] + total - 1
-    outside = [key for key in keys if sequence["end"] < key <= new_end]
+                        "仅 special 族中紧接末尾 special_pose 的 special_land 可例外")
+    delta = total - length
+    if pair and totals and (sequence is land or sequence is pose):
+        other = pose if sequence is land else land
+        if other["name"] in totals:
+            delta += totals[other["name"]] - (other["end"] - other["begin"] + 1)
+    outside = [key for key in keys if last < key <= last + delta]
     if outside:
-        problems.append(f"末尾动作加长会覆盖序列外的原图集端点：{outside}")
+        problems.append(f"动作加长会覆盖序列外的原图集端点：{outside}")
     if any(s["name"] != action and s["begin"] <= sequence["end"] and s["end"] >= sequence["begin"]
            for s in sequences):
         problems.append("原时间轴动作槽重叠，不能保证其它动作槽逐字节不变")
@@ -106,7 +118,9 @@ def _compile_family(source, store, changeset, family, changes, original=None):
     if len(by_name) != len(sequences):
         raise DraftError("问题：原像素时间轴有重复动作槽")
     prepared, groups = [], []
-    for change in changes:
+    totals = {c["target"]["action"]: c["params"]["totalFrames"] for c in changes}
+    # Land must be laid out before pose, regardless of draft order.
+    for change in sorted(changes, key=lambda c: family == "special" and c["target"]["action"] == "special_pose"):
         action = change["target"]["action"]
         if action not in by_name:
             raise DraftError(f"问题：{family}/{action} 不是已有动作槽")
@@ -115,7 +129,7 @@ def _compile_family(source, store, changeset, family, changes, original=None):
         if change["params"]["originalTotalFrames"] != length:
             raise DraftError(f"问题：像素动作旧时长断言失败：{action}")
         frames = _prepared_frames(store, cid, change, frame, entries[keys[0]])
-        problems = slot_problems(timeline, keys, action, sum(item[2] for item in frames))
+        problems = slot_problems(timeline, keys, action, totals[action], family=family, totals=totals)
         if problems:
             raise DraftError("问题：" + problems[0])
         groups.append((change, frames))
@@ -126,20 +140,37 @@ def _compile_family(source, store, changeset, family, changes, original=None):
     target_entries = dict(entries)
     foreign = [copy.deepcopy(e) for e in atlas if e not in entries.values()]
     new_entries = []
+    pose_shift = 0
+    if family == "special" and "special_land" in totals and "special_pose" in by_name:
+        land, pose = by_name["special_land"], by_name["special_pose"]
+        if pose["begin"] == land["end"] + 1:
+            pose_shift = totals["special_land"] - (land["end"] - land["begin"] + 1)
+        if pose_shift:
+            # Clear both old ranges before writing any shifted endpoints.
+            target_entries = {k: e for k, e in entries.items() if not land["begin"] <= k <= pose["end"]}
+            target_by_name["special_pose"].update(begin=pose["begin"] + pose_shift, end=pose["end"] + pose_shift)
+            if "special_pose" not in totals:
+                endpoints = {k for k in keys if pose["begin"] <= k <= pose["end"]}
+                # A sparse last cell may borrow its image from beyond the sequence.
+                endpoints.add(pose["end"])
+                for k in endpoints:
+                    entry = entries[keys[bisect_left(keys, k)]]
+                    target_entries[k + pose_shift] = dict(entry, n=frame["name"] + f"{k + pose_shift:04d}")
     for change, frames in groups:
         action = change["target"]["action"]
         old = by_name[action]
         total = sum(item[2] for item in frames)
-        begin = old["begin"]
+        begin = target_by_name[action]["begin"]
         # Sparse atlas endpoints hold backwards. Split the preceding range
         # before removing this slot's records, so edits cannot leak out.
         if begin > 1 and begin - 1 not in target_entries:
             donor = copy.deepcopy(entries[keys[bisect_left(keys, begin - 1)]])
             donor["n"] = frame["name"] + f"{begin - 1:04d}"
             target_entries[begin - 1] = donor
-        for endpoint in list(target_entries):
-            if begin <= endpoint <= old["end"]:
-                del target_entries[endpoint]
+        if not pose_shift or action not in ("special_land", "special_pose"):
+            for endpoint in list(target_entries):
+                if begin <= endpoint <= old["end"]:
+                    del target_entries[endpoint]
         target_by_name[action].update(begin=begin, end=begin + total - 1)
         cursor = begin - 1
         for image, box, duration, fw, fh in frames:
@@ -172,11 +203,11 @@ def _compile_family(source, store, changeset, family, changes, original=None):
     result.members.update({("common", logical): raw for logical, raw in zip(paths, outputs)})
     result.checks.append(budget_check(family, packed))
     _verify_untouched(sheet, atlas, frame, timeline, packed, target_atlas, target_timeline,
-                      {c["target"]["action"] for c in changes})
+                      {c["target"]["action"] for c in changes}, pose_shift)
     return result
 
 
-def _verify_untouched(old_sheet, old_atlas, frame, old_timeline, new_sheet, new_atlas, new_timeline, changed):
+def _verify_untouched(old_sheet, old_atlas, frame, old_timeline, new_sheet, new_atlas, new_timeline, changed, pose_shift=0):
     old_keys, old_entries = frame_index(old_atlas, frame["name"])
     new_keys, new_entries = frame_index(new_atlas, frame["name"])
     new_sequences = {s["name"]: s for s in new_timeline["sequences"]}
@@ -184,10 +215,12 @@ def _verify_untouched(old_sheet, old_atlas, frame, old_timeline, new_sheet, new_
     for sequence in old_timeline["sequences"]:
         if sequence["name"] in changed:
             continue
-        if new_sequences[sequence["name"]] != sequence:
+        shift = pose_shift if sequence["name"] == "special_pose" else 0
+        expected = dict(sequence, begin=sequence["begin"] + shift, end=sequence["end"] + shift)
+        if new_sequences[sequence["name"]] != expected:
             raise DraftError("问题：未替换动作的时间轴发生变化")
         for pos in range(sequence["begin"], sequence["end"] + 1):
-            old_key, new_key = old_keys[bisect_left(old_keys, pos)], new_keys[bisect_left(new_keys, pos)]
+            old_key, new_key = old_keys[bisect_left(old_keys, pos)], new_keys[bisect_left(new_keys, pos + shift)]
             if (old_key, new_key) in compared:
                 continue
             compared.add((old_key, new_key))

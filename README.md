@@ -1,5 +1,47 @@
 # WF-CN Mod Tools · 世界弹射物语（国服）离线数据修改工具链
 
+## 从像素 JSON 生成小人动作（离线）
+
+先按 profiles/README.md 配置本地视图。角色参数用现有角色 ID 或 scratch 草稿 ID。
+正、背面必填，躺倒可选。输入是 palette + grid 或五层 JSON，按原色解码，去掉半透明黑影。
+引擎、MIT 许可与来源提交见 [vendor/pixelizer](wf/studio/vendor/pixelizer/)。
+
+~~~sh
+python -m wf.studio.draft pixel-from-json 123456 --front a.json --back b.json --out-dir preview
+python -m wf.studio.draft pixel-from-json 123456 --front a.json --back b.json --liedown c.json --actions neutral walk_front walk_back --save
+~~~
+
+默认只预览。--out-dir 输出底图、256×256 动作帧和 manifest.json，省略时帧随 JSON 以 base64 PNG 返回。
+--save 按动作写入 pixel_action，沿用草稿态待机地线和原动作总时长。省略 --actions 时生成已有槽位的待机及
+[像素工坊](docs/studio/README.md)七个程序化动作。缺少躺倒时沿用工坊的正面旋转方案。
+默认保留 skill_ready、special_land、special_pose，逐项见 preserved。
+
+每张像素 JSON 可在 meta 中加 `"center_x": 6`，表示原画布从 0 数起的第 6 列对齐帧框 x=128。
+裁透明边时自动换算。省略时按裁后宽度居中，程序旋转帧始终按旋转后宽度居中。
+
+用 `python -m wf.studio.draft pixel-from-json 123456 --front front.json --back back.json --frames frames.json --save`
+覆盖手画动作。以下 frames.json 示例适用于总长 24 帧的正面走路。
+
+~~~json
+{
+  "walk_front": [
+    {"path": "front.json", "duration": 6, "dy": 0},
+    {"path": "steps/left.json", "duration": 6, "dy": 1},
+    {"path": "front.json", "duration": 6, "dy": 0},
+    {"path": "steps/right.json", "duration": 6, "dy": 1}
+  ]
+}
+~~~
+
+path 必须是清单目录内的相对路径。duration 是正整数帧数，dy 是脚底相对 y=128 的整数偏移，向下为正，
+手画帧不再叠加待机地线。沿用工坊检查，非末尾动作必须保持总长，末尾动作也不能覆盖序列外端点。
+支持 pixelart 的 neutral、walk_front、walk_back、kachidoki、into_coffin、ghost_raise、ghost_neutral、
+revive、skill_ready 和 special 的 special_land、special_pose。未提供的动作按默认规则处理。
+--actions 同时筛选手画和合成动作，实际重画的动作从 preserved 移除。
+
+继续使用已有 draft build 编译游戏四件，未改动的 special 族沿用原资源。
+
+
 面向 [DontBeAlarmed/startpoint-cn](https://github.com/DontBeAlarmed/startpoint-cn) 本地服务端的离线数据修改与可视化创作工具链：支持角色基础数值（HP/ATK）、词条、队长技、面板文案、立绘、像素小人、语音、BOSS 副本与武器的查看、草稿编辑、门禁校验及本地 CDN 增量热更下发。
 
 ## ⚠️ 免责声明
